@@ -1,0 +1,239 @@
+use std::{ffi::OsStr, num::NonZeroUsize, path::PathBuf, process::Stdio, time::Duration};
+
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use tokio::{process::Command, sync::Semaphore};
+
+use super::{Query, SourceError, TrackMeta};
+use crate::config::Config;
+
+// why: Opus in WebM lets songbird forward packets without decoding or re-encoding
+const AUDIO_FORMAT: &str = "bestaudio[acodec=opus]";
+const TRACK_LINE: &str = "%(id)s\t%(duration)s\t%(title)s";
+const MISSING: &str = "NA";
+
+pub(super) struct StreamInfo {
+    pub(super) url: String,
+    pub(super) headers: HeaderMap,
+    pub(super) content_length: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(super) struct YtDlp {
+    program: PathBuf,
+    permits: Semaphore,
+    timeout: Duration,
+    playlist_limit: NonZeroUsize,
+}
+
+impl YtDlp {
+    pub(super) fn new(config: &Config) -> Self {
+        Self {
+            program: config.ytdlp_path.clone(),
+            permits: Semaphore::new(config.ytdlp_concurrency.get()),
+            timeout: config.ytdlp_timeout,
+            playlist_limit: config.max_playlist_import,
+        }
+    }
+
+    pub(super) async fn resolve(&self, query: &Query) -> Result<Vec<TrackMeta>, SourceError> {
+        let limit = self.playlist_limit.to_string();
+        let target = query.ytdlp_target();
+        let stdout = self
+            .run(&[
+                "--flat-playlist",
+                "--playlist-end",
+                &limit,
+                "--print",
+                TRACK_LINE,
+                "--",
+                &target,
+            ])
+            .await?;
+        let tracks: Vec<TrackMeta> = stdout.lines().filter_map(parse_track_line).collect();
+        if tracks.is_empty() {
+            Err(SourceError::NoResults)
+        } else {
+            Ok(tracks)
+        }
+    }
+
+    pub(super) async fn stream(&self, url: &str) -> Result<StreamInfo, SourceError> {
+        let stdout = self
+            .run(&[
+                "--no-playlist",
+                "--format",
+                AUDIO_FORMAT,
+                "--print",
+                "%(url)s",
+                "--print",
+                "%(filesize)s",
+                "--print",
+                "%(http_headers)j",
+                "--",
+                url,
+            ])
+            .await?;
+        parse_stream_output(&stdout)
+    }
+
+    async fn run(&self, args: &[&str]) -> Result<String, SourceError> {
+        #[expect(
+            clippy::expect_used,
+            reason = "the semaphore is owned here and never closed"
+        )]
+        let _permit = self
+            .permits
+            .acquire()
+            .await
+            .expect("yt-dlp semaphore is never closed");
+
+        let child = Command::new(&self.program)
+            .arg("--ignore-config")
+            .args(args.iter().map(OsStr::new))
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(self.timeout, child)
+            .await
+            .map_err(|_| SourceError::Timeout)??;
+
+        if !output.status.success() {
+            return Err(SourceError::Failed {
+                status: output.status,
+                stderr: last_line(&output.stderr).into(),
+            });
+        }
+        String::from_utf8(output.stdout).map_err(|_| SourceError::Malformed("non-utf8 output"))
+    }
+}
+
+fn parse_track_line(line: &str) -> Option<TrackMeta> {
+    let mut fields = line.splitn(3, '\t');
+    let id = fields.next()?;
+    let duration = fields.next()?;
+    let title = fields.next()?;
+    if !is_video_id(id) {
+        return None;
+    }
+    Some(TrackMeta {
+        url: format!("https://www.youtube.com/watch?v={id}").into(),
+        title: title.into(),
+        duration_secs: parse_duration(duration),
+    })
+}
+
+fn is_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn parse_duration(raw: &str) -> Option<std::num::NonZeroU32> {
+    let seconds = raw
+        .parse::<f64>()
+        .ok()
+        .filter(|s| s.is_finite() && *s >= 0.0)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked non-negative; saturates"
+    )]
+    std::num::NonZeroU32::new(seconds.round() as u32)
+}
+
+fn parse_stream_output(stdout: &str) -> Result<StreamInfo, SourceError> {
+    let mut lines = stdout.lines();
+    let url = lines
+        .next()
+        .filter(|u| u.starts_with("https://"))
+        .ok_or(SourceError::Malformed("stream url"))?;
+    let content_length = lines
+        .next()
+        .filter(|s| *s != MISSING)
+        .and_then(|s| s.parse().ok());
+    let headers = lines.next().map(parse_headers).unwrap_or_default();
+    Ok(StreamInfo {
+        url: url.to_owned(),
+        headers,
+        content_length,
+    })
+}
+
+fn parse_headers(json: &str) -> HeaderMap {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str(json) else {
+        return HeaderMap::new();
+    };
+    map.iter()
+        .filter_map(|(name, value)| {
+            Some((
+                HeaderName::from_bytes(name.as_bytes()).ok()?,
+                HeaderValue::from_str(value.as_str()?).ok()?,
+            ))
+        })
+        .collect()
+}
+
+fn last_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_line_with_tab_in_title_keeps_full_title() {
+        let track = parse_track_line("dQw4w9WgXcQ\t212.0\tNever\tGonna").unwrap();
+        assert_eq!(&*track.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(&*track.title, "Never\tGonna");
+        assert_eq!(
+            track.duration_secs.map(std::num::NonZeroU32::get),
+            Some(212)
+        );
+    }
+
+    #[test]
+    fn missing_duration_is_none() {
+        assert_eq!(
+            parse_track_line("dQw4w9WgXcQ\tNA\tLive")
+                .unwrap()
+                .duration_secs,
+            None
+        );
+    }
+
+    #[test]
+    fn non_video_ids_are_skipped() {
+        assert!(parse_track_line("UCabcdefghijklmnopqrstuv\tNA\tA channel").is_none());
+        assert!(parse_track_line("garbage").is_none());
+    }
+
+    #[test]
+    fn stream_output_parses_url_size_and_headers() {
+        let out = "https://rr1.googlevideo.com/x\n3500000\n{\"User-Agent\": \"ua\", \"Bad Header\": \"x\"}\n";
+        let info = parse_stream_output(out).unwrap();
+        assert_eq!(info.url, "https://rr1.googlevideo.com/x");
+        assert_eq!(info.content_length, Some(3_500_000));
+        assert_eq!(info.headers.len(), 1);
+        assert_eq!(info.headers["user-agent"], "ua");
+    }
+
+    #[test]
+    fn stream_output_without_url_is_malformed() {
+        assert!(matches!(
+            parse_stream_output("NA\nNA\n{}"),
+            Err(SourceError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn last_line_skips_trailing_blank_lines() {
+        assert_eq!(last_line(b"WARNING: a\nERROR: b\n\n"), "ERROR: b");
+    }
+}

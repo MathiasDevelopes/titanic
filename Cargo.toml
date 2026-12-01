@@ -1,0 +1,74 @@
+[package]
+name = "titanic"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "MIT"
+
+[dependencies]
+anyhow = { version = "1", default-features = false, features = ["std"] }
+# why: songbird's EventHandler trait is declared with #[async_trait]
+async-trait = { version = "0.1", default-features = false }
+dashmap = { version = "6", default-features = false }
+dotenvy = { version = "0.15", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+songbird = { version = "0.6.1", default-features = false, features = ["driver", "gateway", "twilight", "rustls", "tws"] }
+# why: songbird enables no container formats; YouTube audio is Opus in WebM (Matroska)
+symphonia = { version = "0.5", default-features = false, features = ["mkv"] }
+thiserror = { version = "2", default-features = false }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "signal", "sync", "time", "process"] }
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "ansi"] }
+twilight-cache-inmemory = { version = "0.17", default-features = false }
+twilight-gateway = { version = "0.17", default-features = false, features = ["rustls-native-roots", "twilight-http"] }
+twilight-http = { version = "0.17", default-features = false, features = ["rustls-native-roots"] }
+twilight-interactions = { version = "0.17", default-features = false, features = ["derive"] }
+twilight-model = { version = "0.17", default-features = false }
+twilight-util = { version = "0.17", default-features = false, features = ["builder"] }
+url = { version = "2", default-features = false, features = ["std"] }
+
+[package.metadata.cargo-machete]
+# why: only enabled for its `mkv` feature, which songbird's decoder picks up
+ignored = ["symphonia"]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unused_qualifications = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "warn"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+clone_on_ref_ptr = "warn"
+str_to_string = "warn"
+rc_buffer = "warn"
+await_holding_lock = "deny"
+large_futures = "warn"
+redundant_clone = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+# why: unwind (not abort) so a panic in one guild's task doesn't kill every guild
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 2 # why: audio decoding deps are unusably slow at opt-level 0
