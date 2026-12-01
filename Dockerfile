@@ -27,5 +27,4 @@ COPY --from=deno /deno /usr/local/bin/deno
 COPY --from=build /titanic /usr/local/bin/titanic
 RUN useradd --create-home --uid 10001 titanic
 USER titanic
-ENV RUST_LOG=info
 ENTRYPOINT ["/usr/local/bin/titanic"]
