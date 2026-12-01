@@ -15,6 +15,16 @@ pub(super) struct StreamInfo {
     pub(super) url: String,
     pub(super) headers: HeaderMap,
     pub(super) content_length: Option<u64>,
+    available_at: Option<u64>,
+}
+
+impl StreamInfo {
+    /// How long until `YouTube` accepts the URL; requests before then get "403 Forbidden".
+    // why: videos with a pre-roll ad only unlock their stream once the ad would have ended
+    pub(super) fn wait_before_fetch(&self, now_unix_secs: u64) -> Option<Duration> {
+        let wait = self.available_at?.checked_sub(now_unix_secs)?;
+        (wait > 0).then(|| Duration::from_secs(wait))
+    }
 }
 
 #[derive(Debug)]
@@ -77,6 +87,8 @@ impl YtDlp {
                 "%(url)s",
                 "--print",
                 "%(filesize)s",
+                "--print",
+                "%(available_at)s",
                 "--print",
                 "%(http_headers)j",
                 "--",
@@ -164,15 +176,20 @@ fn parse_stream_output(stdout: &str) -> Result<StreamInfo, SourceError> {
         .next()
         .filter(|u| u.starts_with("https://"))
         .ok_or(SourceError::Malformed("stream url"))?;
-    let content_length = lines
-        .next()
-        .filter(|s| *s != MISSING)
-        .and_then(|s| s.parse().ok());
+    let mut number = || {
+        lines
+            .next()
+            .filter(|s| *s != MISSING)
+            .and_then(|s| s.parse().ok())
+    };
+    let content_length = number();
+    let available_at = number();
     let headers = lines.next().map(parse_headers).unwrap_or_default();
     Ok(StreamInfo {
         url: url.to_owned(),
         headers,
         content_length,
+        available_at,
     })
 }
 
@@ -236,19 +253,34 @@ mod tests {
     }
 
     #[test]
-    fn stream_output_parses_url_size_and_headers() {
-        let out = "https://rr1.googlevideo.com/x\n3500000\n{\"User-Agent\": \"ua\", \"Bad Header\": \"x\"}\n";
+    fn stream_output_parses_url_size_availability_and_headers() {
+        let out = "https://rr1.googlevideo.com/x\n3500000\n1796152100\n{\"User-Agent\": \"ua\", \"Bad Header\": \"x\"}\n";
         let info = parse_stream_output(out).unwrap();
         assert_eq!(info.url, "https://rr1.googlevideo.com/x");
         assert_eq!(info.content_length, Some(3_500_000));
+        assert_eq!(info.available_at, Some(1_796_152_100));
         assert_eq!(info.headers.len(), 1);
         assert_eq!(info.headers["user-agent"], "ua");
     }
 
     #[test]
+    fn stream_behind_a_preroll_ad_waits_until_available() {
+        let info = parse_stream_output("https://x\nNA\n1000\n{}").unwrap();
+        assert_eq!(info.wait_before_fetch(996), Some(Duration::from_secs(4)));
+        assert_eq!(info.wait_before_fetch(1000), None);
+        assert_eq!(info.wait_before_fetch(1005), None);
+    }
+
+    #[test]
+    fn stream_without_availability_needs_no_wait() {
+        let info = parse_stream_output("https://x\nNA\nNA\n{}").unwrap();
+        assert_eq!(info.wait_before_fetch(0), None);
+    }
+
+    #[test]
     fn stream_output_without_url_is_malformed() {
         assert!(matches!(
-            parse_stream_output("NA\nNA\n{}"),
+            parse_stream_output("NA\nNA\nNA\n{}"),
             Err(SourceError::Malformed(_))
         ));
     }

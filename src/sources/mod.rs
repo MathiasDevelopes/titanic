@@ -7,6 +7,7 @@ mod ytdlp;
 use std::{
     net::{IpAddr, Ipv4Addr},
     num::NonZeroU32,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use reqwest::Client;
@@ -97,6 +98,13 @@ impl Sources {
             }
         };
         let stream = self.ytdlp.stream(url).await?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        if let Some(wait) = stream.wait_before_fetch(now) {
+            tracing::debug!(%url, ?wait, "waiting for YouTube to release the stream");
+            tokio::time::sleep(wait).await;
+        }
         Ok(HttpRequest {
             client: self.http.clone(),
             request: stream.url,
