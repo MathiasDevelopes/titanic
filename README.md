@@ -30,6 +30,13 @@ cargo run --release
 
 The bot only needs the `GUILDS` and `GUILD_VOICE_STATES` intents (no privileged intents).
 
+## Permissions
+
+Scopes `bot` and `applications.commands`, with **View Channel**, **Connect**, and **Speak**.
+**Move Members** is optional and lets it join full channels.
+
+If a permission is missing in someone's voice channel, `/play` says which one.
+
 ## Commands
 
 `/play <link or search>`, `/skip`, `/pause`, `/resume`, `/stop`

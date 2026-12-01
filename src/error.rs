@@ -9,6 +9,8 @@ pub(crate) enum BotError {
     Source(#[from] SourceError),
     #[error("discord http: {0}")]
     Discord(#[from] twilight_http::Error),
+    #[error("discord response: {0}")]
+    DiscordBody(#[from] twilight_http::response::DeserializeBodyError),
     #[error("voice: {0}")]
     Voice(#[from] songbird::error::JoinError),
     #[error("command parse: {0}")]
@@ -30,6 +32,16 @@ pub(crate) enum UserError {
     QueueFull,
     #[error("command used outside a guild")]
     GuildOnly,
+    #[error("bot cannot see the voice channel")]
+    CannotSeeChannel,
+    #[error("bot lacks Connect in the voice channel")]
+    CannotConnect,
+    #[error("bot lacks Speak in the voice channel")]
+    CannotSpeak,
+    #[error("voice channel is full")]
+    ChannelFull,
+    #[error("stage channels are not supported")]
+    StageChannel,
 }
 
 impl BotError {
@@ -41,6 +53,11 @@ impl BotError {
                 UserError::NothingPlaying => text::NOTHING_PLAYING,
                 UserError::QueueFull => text::QUEUE_FULL,
                 UserError::GuildOnly => text::GUILD_ONLY,
+                UserError::CannotSeeChannel => text::CANNOT_SEE_CHANNEL,
+                UserError::CannotConnect => text::CANNOT_CONNECT,
+                UserError::CannotSpeak => text::CANNOT_SPEAK,
+                UserError::ChannelFull => text::CHANNEL_FULL,
+                UserError::StageChannel => text::STAGE_CHANNEL,
             },
             Self::Source(error) => match error {
                 SourceError::EmptyQuery => text::EMPTY_QUERY,
@@ -52,9 +69,12 @@ impl BotError {
                 | SourceError::Failed { .. }
                 | SourceError::Malformed(_) => text::SOURCE_FAILED,
             },
-            Self::Discord(_) | Self::Voice(_) | Self::CommandParse(_) | Self::UnknownCommand(_) => {
-                text::INTERNAL
-            }
+            Self::Voice(songbird::error::JoinError::TimedOut) => text::JOIN_TIMED_OUT,
+            Self::Discord(_)
+            | Self::DiscordBody(_)
+            | Self::Voice(_)
+            | Self::CommandParse(_)
+            | Self::UnknownCommand(_) => text::INTERNAL,
         }
     }
 

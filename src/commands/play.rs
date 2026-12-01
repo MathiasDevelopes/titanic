@@ -25,6 +25,8 @@ impl Command for Play {
         let player = ctx.app.players.get(ctx.guild_id);
         if player.is_some() {
             voice::require_same_voice(ctx)?;
+        } else {
+            voice::require_join_access(ctx, channel).await?;
         }
 
         let query = Query::parse(&self.query)?;

@@ -21,6 +21,18 @@ pub(crate) mod text {
     pub(crate) const SOURCE_TIMEOUT: &str = "Looking that up took too long. Try again.";
     pub(crate) const SOURCE_FAILED: &str = "I couldn't load that track.";
     pub(crate) const INTERNAL: &str = "Something went wrong on my side.";
+    pub(crate) const CANNOT_SEE_CHANNEL: &str =
+        "I can't see your voice channel. Give me the **View Channel** permission there.";
+    pub(crate) const CANNOT_CONNECT: &str =
+        "I'm not allowed to join your voice channel. Give me the **Connect** permission there.";
+    pub(crate) const CANNOT_SPEAK: &str =
+        "I'm not allowed to talk in your voice channel. Give me the **Speak** permission there.";
+    pub(crate) const CHANNEL_FULL: &str =
+        "Your voice channel is full. Make room, or give me the **Move Members** permission.";
+    pub(crate) const STAGE_CHANNEL: &str =
+        "I can't play in stage channels yet. Join a normal voice channel.";
+    pub(crate) const JOIN_TIMED_OUT: &str =
+        "Discord didn't let me into the voice channel in time. Try again in a moment.";
 }
 
 /// A finished response to a slash command.
