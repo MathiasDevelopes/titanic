@@ -6,7 +6,10 @@ use std::{
 };
 
 use dashmap::DashMap;
-use songbird::{Event, EventContext, EventHandler, Songbird, TrackEvent, tracks::TrackHandle};
+use songbird::{
+    Event, EventContext, EventHandler, Songbird, TrackEvent,
+    tracks::{PlayMode, TrackHandle},
+};
 use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{debug, info, warn};
@@ -164,19 +167,21 @@ impl GuildPlayer {
             };
             let call = deps.songbird.get_or_insert(self.guild_id);
             let handle = call.lock().await.play_only_input(input);
-            let notifier = TrackEndNotifier {
-                events: self.events.clone(),
-                generation,
-            };
+            let url: Arc<str> = track.url.into();
             let watched = [TrackEvent::End, TrackEvent::Error]
                 .into_iter()
                 .all(|kind| {
-                    handle
-                        .add_event(Event::Track(kind), notifier.clone())
-                        .is_ok()
+                    let notifier = TrackEndNotifier {
+                        events: self.events.clone(),
+                        generation,
+                        guild_id: self.guild_id,
+                        url: Arc::clone(&url),
+                        kind,
+                    };
+                    handle.add_event(Event::Track(kind), notifier).is_ok()
                 });
             if watched {
-                debug!(guild_id = %self.guild_id, url = %track.url, "track started");
+                debug!(guild_id = %self.guild_id, %url, "track started");
                 *lock(&self.current) = Some(Current { handle, generation });
                 return;
             }
@@ -208,15 +213,25 @@ impl GuildPlayer {
     }
 }
 
-#[derive(Clone)]
 struct TrackEndNotifier {
     events: mpsc::Sender<PlayerEvent>,
     generation: u64,
+    guild_id: Id<GuildMarker>,
+    url: Arc<str>,
+    kind: TrackEvent,
 }
 
 #[async_trait::async_trait]
 impl EventHandler for TrackEndNotifier {
-    async fn act(&self, _: &EventContext<'_>) -> Option<Event> {
+    async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
+        // why: songbird fires End and Error for a failed track; report the cause only once
+        if let (TrackEvent::Error, EventContext::Track(tracks)) = (self.kind, ctx) {
+            for (state, _) in *tracks {
+                if let PlayMode::Errored(error) = &state.playing {
+                    warn!(guild_id = %self.guild_id, url = %self.url, %error, "track failed to play");
+                }
+            }
+        }
         let _ = self
             .events
             .send(PlayerEvent::TrackEnded {
