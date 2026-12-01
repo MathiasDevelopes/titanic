@@ -39,7 +39,7 @@ noticeable memory or CPU cost needs a justification in the PR description.
 | Slash command parsing | `twilight-interactions` | Derive-based command models |
 | Voice | **songbird ≥ 0.6** with `twilight` + `driver` + `gateway` features, `default-features = false` | 0.6 adds **DAVE (E2EE)**. Discord has required DAVE for voice since 2026-03-01, so older songbird versions cannot connect. Do **not** enable `receive` or `builtin-queue`. |
 | Decoding | symphonia (through songbird), Opus via `opus2` (through songbird) | No ffmpeg dependency |
-| Source resolution | `yt-dlp` external binary (through songbird's `YoutubeDl` input) + direct HTTP | yt-dlp is a heavy Python process, so see CODERULES §5.4 |
+| Source resolution | `yt-dlp` external binary (+ `deno` for YouTube's JS challenges) + direct HTTP | yt-dlp is a heavy Python process, so see CODERULES §5.4. Pure-Rust extractors (`rustypipe`, `rusty_ytdl`) were evaluated 2026-12 and are unmaintained/broken against current YouTube; the `yt-dlp` and `youtube_dl` crates only wrap the same binary. Re-evaluate before swapping. |
 | Async runtime | `tokio`, with a bounded worker count from config | |
 | HTTP client | one shared `reqwest::Client` with `rustls` | No OpenSSL |
 | Errors | `thiserror` for module errors, and `anyhow` **only** in `main.rs` | |
