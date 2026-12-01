@@ -3,12 +3,15 @@ use std::{ffi::OsStr, num::NonZeroUsize, path::PathBuf, process::Stdio, time::Du
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::{process::Command, sync::Semaphore};
 
-use super::{Origin, SourceError, TrackMeta};
+use super::{Origin, Resolved, SourceError, TrackMeta};
 use crate::config::Config;
 
 // why: Opus in WebM lets songbird forward packets without decoding or re-encoding
 const AUDIO_FORMAT: &str = "bestaudio[acodec=opus]";
 const TRACK_LINE: &str = "%(id)s\t%(duration)s\t%(title)s";
+// why: `playlist:` prints once after the entries; the tag can't collide with an 11-char video id
+const PLAYLIST_TAG: &str = "PLAYLIST\t";
+const PLAYLIST_LINE: &str = "playlist:PLAYLIST\t%(title)s";
 const MISSING: &str = "NA";
 
 pub(super) struct StreamInfo {
@@ -46,7 +49,7 @@ impl YtDlp {
     }
 
     /// Lightweight metadata for a `YouTube` URL (video or playlist) or a `ytsearchN:` target.
-    pub(super) async fn resolve(&self, target: &str) -> Result<Vec<TrackMeta>, SourceError> {
+    pub(super) async fn resolve(&self, target: &str) -> Result<Resolved, SourceError> {
         let limit = self.playlist_limit.to_string();
         let stdout = self
             .run(&[
@@ -55,16 +58,13 @@ impl YtDlp {
                 &limit,
                 "--print",
                 TRACK_LINE,
+                "--print",
+                PLAYLIST_LINE,
                 "--",
                 target,
             ])
             .await?;
-        let tracks: Vec<TrackMeta> = stdout.lines().filter_map(parse_track_line).collect();
-        if tracks.is_empty() {
-            Err(SourceError::NoResults)
-        } else {
-            Ok(tracks)
-        }
+        parse_listing(&stdout, self.playlist_limit.get())
     }
 
     pub(super) async fn search(
@@ -72,7 +72,7 @@ impl YtDlp {
         terms: &str,
         results: usize,
     ) -> Result<Vec<TrackMeta>, SourceError> {
-        self.resolve(&search_target(terms, results)).await
+        Ok(self.resolve(&search_target(terms, results)).await?.tracks)
     }
 
     pub(super) async fn stream(&self, url: &str) -> Result<StreamInfo, SourceError> {
@@ -111,6 +111,8 @@ impl YtDlp {
 
         let child = Command::new(&self.program)
             .arg("--ignore-config")
+            // why: never download; `--print playlist:` alone would otherwise switch downloading on
+            .arg("--simulate")
             .args(args.iter().map(OsStr::new))
             .stdin(Stdio::null())
             .kill_on_drop(true)
@@ -132,6 +134,26 @@ impl YtDlp {
 // why: the `ytsearchN:` prefix also guarantees user text can never start with `-`
 fn search_target(terms: &str, results: usize) -> String {
     format!("ytsearch{results}:{terms}")
+}
+
+fn parse_listing(stdout: &str, limit: usize) -> Result<Resolved, SourceError> {
+    let mut collection = None;
+    let mut tracks = Vec::new();
+    for line in stdout.lines() {
+        match line.strip_prefix(PLAYLIST_TAG) {
+            Some(title) => collection = Some(title.into()),
+            None => tracks.extend(parse_track_line(line)),
+        }
+    }
+    if tracks.is_empty() {
+        return Err(SourceError::NoResults);
+    }
+    let limited = tracks.len() >= limit;
+    Ok(Resolved {
+        collection,
+        tracks,
+        limited,
+    })
 }
 
 fn parse_track_line(line: &str) -> Option<TrackMeta> {
@@ -234,6 +256,22 @@ mod tests {
     #[test]
     fn leading_dash_search_cannot_become_a_flag() {
         assert_eq!(search_target("--exec rm", 1), "ytsearch1:--exec rm");
+    }
+
+    #[test]
+    fn listing_picks_up_the_playlist_title_and_the_import_limit() {
+        let out = "dQw4w9WgXcQ\t214\tSong\nyPYZpwSpKmA\t204\tOther\nPLAYLIST\tMy Mix\n";
+        let listing = parse_listing(out, 2).unwrap();
+        assert_eq!(listing.collection.as_deref(), Some("My Mix"));
+        assert_eq!(listing.tracks.len(), 2);
+        assert!(listing.limited);
+        assert!(!parse_listing(out, 3).unwrap().limited);
+    }
+
+    #[test]
+    fn single_video_listing_has_no_collection() {
+        let listing = parse_listing("dQw4w9WgXcQ\t214\tSong\n", 200).unwrap();
+        assert_eq!(listing.collection, None);
     }
 
     #[test]

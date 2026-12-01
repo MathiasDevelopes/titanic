@@ -42,6 +42,10 @@ pub(crate) enum UserError {
     ChannelFull,
     #[error("stage channels are not supported")]
     StageChannel,
+    #[error("no track at that queue position")]
+    NoSuchPosition,
+    #[error("volume out of range")]
+    InvalidVolume,
 }
 
 impl BotError {
@@ -58,6 +62,8 @@ impl BotError {
                 UserError::CannotSpeak => text::CANNOT_SPEAK,
                 UserError::ChannelFull => text::CHANNEL_FULL,
                 UserError::StageChannel => text::STAGE_CHANNEL,
+                UserError::NoSuchPosition => text::NO_SUCH_POSITION,
+                UserError::InvalidVolume => text::INVALID_VOLUME,
             },
             Self::Source(error) => match error {
                 SourceError::EmptyQuery => text::EMPTY_QUERY,

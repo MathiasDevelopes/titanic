@@ -12,6 +12,8 @@ anyhow = { version = "1", default-features = false, features = ["std"] }
 async-trait = { version = "0.1", default-features = false }
 dashmap = { version = "6", default-features = false }
 dotenvy = { version = "0.15", default-features = false }
+# why: /shuffle; already in the tree via songbird
+rand = { version = "0.9", default-features = false, features = ["std", "thread_rng"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 # why: typed, field-skipping parse of Spotify embed data; already in the tree via songbird
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
@@ -31,6 +33,10 @@ twilight-interactions = { version = "0.17", default-features = false, features =
 twilight-model = { version = "0.17", default-features = false }
 twilight-util = { version = "0.17", default-features = false, features = ["builder", "permission-calculator"] }
 url = { version = "2", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+# why: checks command definitions against Discord's limits in tests; already in the tree via twilight-http
+twilight-validate = { version = "0.17", default-features = false }
 
 [package.metadata.cargo-machete]
 # why: only enabled for its `mkv` feature, which songbird's decoder picks up

@@ -39,7 +39,19 @@ If a permission is missing in someone's voice channel, `/play` says which one.
 
 ## Commands
 
-`/play <link or search>`, `/skip`, `/pause`, `/resume`, `/stop`
+| Command | What it does |
+|---|---|
+| `/play <link or search>` | Play or queue a track, album, or playlist |
+| `/skip [what]` | Skip the current track, or the rest of its album/playlist |
+| `/pause`, `/resume` | Pause or resume |
+| `/stop` | Stop, clear the queue, and leave |
+| `/queue [page]` | What's playing and what's next, grouped by album/playlist |
+| `/nowplaying` | The current track with its progress |
+| `/remove <position>` | Remove one queued track |
+| `/clear` | Remove all queued tracks, keep the current one playing |
+| `/shuffle` | Shuffle the queued tracks |
+| `/loop <off/track/queue>` | Loop the current track or the whole queue |
+| `/volume <0-200>` | Change the volume (anything but 100% costs extra CPU) |
 
 `/play` accepts YouTube links, search terms, and Spotify track, album, and playlist links.
 Spotify audio is never streamed: each track's metadata is read from Spotify's public embed page

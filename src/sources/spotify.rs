@@ -7,7 +7,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use url::Url;
 
-use super::{Origin, SourceError, TrackMeta};
+use super::{Origin, Resolved, SourceError, TrackMeta};
 use crate::config::Config;
 
 const EMBED_BASE: &str = "https://open.spotify.com/embed";
@@ -15,6 +15,8 @@ const TRACK_BASE: &str = "https://open.spotify.com/track";
 const NEXT_DATA_OPEN: &str = r#"<script id="__NEXT_DATA__" type="application/json">"#;
 const NEXT_DATA_CLOSE: &str = "</script>";
 const ID_LEN: usize = 22;
+// why: Spotify's embed page lists at most this many tracks of an album or playlist
+const EMBED_TRACK_LIMIT: usize = 100;
 /// `YouTube` results fetched per Spotify track to pick the best duration match from.
 pub(super) const MATCH_CANDIDATES: usize = 5;
 // why: "Topic"/official audio uploads land within a second or two; music videos with intros don't
@@ -87,7 +89,7 @@ impl Spotify {
         }
     }
 
-    pub(super) async fn resolve(&self, link: &SpotifyLink) -> Result<Vec<TrackMeta>, SourceError> {
+    pub(super) async fn resolve(&self, link: &SpotifyLink) -> Result<Resolved, SourceError> {
         let page = self.fetch_page(&link.embed_url()).await?;
         let json = next_data(&page).ok_or(SourceError::Malformed("spotify page without data"))?;
         parse_tracks(json, self.max_tracks)
@@ -195,7 +197,7 @@ struct ListItem {
     entity_type: String,
 }
 
-fn parse_tracks(json: &str, max_tracks: usize) -> Result<Vec<TrackMeta>, SourceError> {
+fn parse_tracks(json: &str, max_tracks: usize) -> Result<Resolved, SourceError> {
     let data: NextData =
         serde_json::from_str(json).map_err(|_| SourceError::Malformed("spotify data"))?;
     // why: unknown or private links still return 200, just without an entity
@@ -207,6 +209,8 @@ fn parse_tracks(json: &str, max_tracks: usize) -> Result<Vec<TrackMeta>, SourceE
         .data
         .entity;
 
+    let listed = entity.track_list.len();
+    let collection = (listed > 0).then(|| entity.title.as_str().into());
     let tracks: Vec<TrackMeta> = if entity.track_list.is_empty() {
         let artists: Vec<&str> = entity.artists.iter().map(|a| a.name.as_str()).collect();
         track(
@@ -234,10 +238,14 @@ fn parse_tracks(json: &str, max_tracks: usize) -> Result<Vec<TrackMeta>, SourceE
             .collect()
     };
     if tracks.is_empty() {
-        Err(SourceError::NoResults)
-    } else {
-        Ok(tracks)
+        return Err(SourceError::NoResults);
     }
+    let limited = tracks.len() >= max_tracks || listed >= EMBED_TRACK_LIMIT;
+    Ok(Resolved {
+        collection,
+        tracks,
+        limited,
+    })
 }
 
 fn track(uri: &str, artists: &str, title: &str, duration_ms: u64) -> Option<TrackMeta> {
@@ -326,7 +334,9 @@ mod tests {
         let entity = format!(
             r#"{{"uri":"spotify:track:{ID}","title":"Song","artists":[{{"name":"A"}},{{"name":"B"}}],"duration":213573}}"#
         );
-        let tracks = parse_tracks(next_data(&page(&entity)).unwrap(), 10).unwrap();
+        let resolved = parse_tracks(next_data(&page(&entity)).unwrap(), 10).unwrap();
+        assert_eq!(resolved.collection, None);
+        let tracks = resolved.tracks;
         assert_eq!(&*tracks[0].title, "A, B - Song");
         assert_eq!(&*tracks[0].url, format!("{TRACK_BASE}/{ID}"));
         assert_eq!(tracks[0].duration_secs.map(NonZeroU32::get), Some(214));
@@ -345,9 +355,11 @@ mod tests {
             item("track"),
             item("track")
         );
-        let tracks = parse_tracks(next_data(&page(&entity)).unwrap(), 1).unwrap();
-        assert_eq!(tracks.len(), 1);
-        assert_eq!(&*tracks[0].title, "X, Y - T");
+        let resolved = parse_tracks(next_data(&page(&entity)).unwrap(), 1).unwrap();
+        assert_eq!(resolved.collection.as_deref(), Some("Album"));
+        assert!(resolved.limited);
+        assert_eq!(resolved.tracks.len(), 1);
+        assert_eq!(&*resolved.tracks[0].title, "X, Y - T");
     }
 
     #[test]

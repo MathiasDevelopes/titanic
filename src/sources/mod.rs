@@ -28,6 +28,16 @@ pub(crate) struct TrackMeta {
     pub(crate) origin: Origin,
 }
 
+/// Everything one `/play` query resolved to.
+#[derive(Debug)]
+pub(crate) struct Resolved {
+    /// Album or playlist name, when the query was one.
+    pub(crate) collection: Option<Box<str>>,
+    pub(crate) tracks: Vec<TrackMeta>,
+    /// The import stopped at a size limit, so the source may have more tracks.
+    pub(crate) limited: bool,
+}
+
 /// Where a track's metadata came from, which decides how it is turned into audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -80,11 +90,15 @@ impl Sources {
         })
     }
 
-    pub(crate) async fn resolve(&self, query: &Query) -> Result<Vec<TrackMeta>, SourceError> {
+    pub(crate) async fn resolve(&self, query: &Query) -> Result<Resolved, SourceError> {
         match query {
             Query::YouTube(url) => self.ytdlp.resolve(url.as_str()).await,
             Query::Spotify(link) => self.spotify.resolve(link).await,
-            Query::Search(terms) => self.ytdlp.search(terms, 1).await,
+            Query::Search(terms) => Ok(Resolved {
+                collection: None,
+                tracks: self.ytdlp.search(terms, 1).await?,
+                limited: false,
+            }),
         }
     }
 
@@ -156,7 +170,8 @@ mod tests {
         let tracks = sources
             .resolve(&Query::parse("rick astley never gonna give you up").unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .tracks;
         let input = sources.open(&tracks[0]).await.unwrap();
         let input = input
             .make_playable_async(get_codec_registry(), get_probe())
@@ -178,10 +193,10 @@ mod tests {
         .unwrap();
         let sources = Sources::new(&config).unwrap();
         let album = Query::parse("https://open.spotify.com/album/6DEjYFkNZh67HP7R9PSZvv").unwrap();
-        assert_eq!(sources.resolve(&album).await.unwrap().len(), 15);
+        assert_eq!(sources.resolve(&album).await.unwrap().tracks.len(), 15);
 
         let track = Query::parse("spotify:track:4PTG3Z6ehGkBFwjybzWkR8").unwrap();
-        let tracks = sources.resolve(&track).await.unwrap();
+        let tracks = sources.resolve(&track).await.unwrap().tracks;
         assert_eq!(&*tracks[0].title, "Rick Astley - Never Gonna Give You Up");
         let input = sources.open(&tracks[0]).await.unwrap();
         let input = input

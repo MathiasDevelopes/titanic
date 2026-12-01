@@ -1,17 +1,17 @@
 use twilight_interactions::command::{CommandModel, CreateCommand};
 
-use super::{Command, CommandCtx, voice};
+use super::{Command, CommandCtx, view, voice};
 use crate::{
     error::BotError,
-    player::Added,
-    sources::Query,
+    player::QueuePos,
+    sources::{Query, SourceError},
     ui::{self, Reply},
 };
 
 #[derive(Debug, CommandModel, CreateCommand)]
 #[command(
     name = "play",
-    desc = "Play a YouTube or Spotify link, or search YouTube",
+    desc = "Play a YouTube or Spotify link (track, album, or playlist), or search YouTube",
     contexts = "guild"
 )]
 pub(super) struct Play {
@@ -30,24 +30,29 @@ impl Command for Play {
         }
 
         let query = Query::parse(&self.query)?;
-        let tracks = ctx.app.sources.resolve(&query).await?;
-        // why: cloned before the track moves into the queue, once per command
-        let single = match tracks.as_slice() {
-            [track] => Some((track.title.clone(), track.url.clone(), track.duration_secs)),
-            _ => None,
-        };
+        let batch = ctx.app.sources.resolve(&query).await?;
+        // why: copied out before the batch moves into the queue, once per command
+        let first = batch
+            .tracks
+            .first()
+            .cloned()
+            .ok_or(SourceError::NoResults)?;
+        let collection = batch.collection.clone();
+        let limited = batch.limited;
 
         if player.is_none() {
             ctx.app.players.join(ctx.guild_id, channel).await?;
         }
-        let Added {
-            first_position,
-            count,
-        } = ctx.app.players.enqueue(ctx.guild_id, tracks)?;
+        let added = ctx.app.players.enqueue(ctx.guild_id, batch)?;
 
-        Ok(match single {
-            Some((title, url, duration)) => ui::queued(&title, &url, duration, first_position),
-            None => ui::queued_many(count, first_position),
-        })
+        Ok(ui::queued(&ui::QueuedView {
+            first: view::track(&first),
+            collection: collection.as_deref(),
+            count: added.count,
+            dropped: added.dropped,
+            limited,
+            starts_now: added.starts_now,
+            first_position: added.first_position.map(QueuePos::get),
+        }))
     }
 }

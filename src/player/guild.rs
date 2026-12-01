@@ -8,6 +8,7 @@ use std::{
 use dashmap::DashMap;
 use songbird::{
     Event, EventContext, EventHandler, Songbird, TrackEvent,
+    input::Input,
     tracks::{PlayMode, TrackHandle},
 };
 use tokio::sync::mpsc;
@@ -15,10 +16,13 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{debug, info, warn};
 use twilight_model::id::{Id, marker::GuildMarker};
 
-use super::queue::{Added, Queue};
+use super::{
+    queue::{Added, Entry, EntryId, Finish, LoopMode, Queue, QueuePos, Skipped},
+    volume::Volume,
+};
 use crate::{
     error::UserError,
-    sources::{Sources, TrackMeta},
+    sources::{Resolved, Sources, TrackMeta},
 };
 
 pub(super) type PlayerMap = DashMap<Id<GuildMarker>, Arc<GuildPlayer>>;
@@ -26,26 +30,28 @@ pub(super) type PlayerMap = DashMap<Id<GuildMarker>, Arc<GuildPlayer>>;
 // why: events are wake-up signals; a few in flight is plenty and keeps memory fixed
 const EVENT_CAPACITY: usize = 8;
 
-/// Per-guild playback state. A single task per guild (see [`GuildPlayer::run`]) drives songbird.
+/// Per-guild playback state. Commands change the [`Queue`]; a single task per guild
+/// (see [`GuildPlayer::run`]) then makes songbird play whatever the queue says is current.
 #[derive(Debug)]
 pub(crate) struct GuildPlayer {
     guild_id: Id<GuildMarker>,
     queue: Mutex<Queue>,
-    current: Mutex<Option<Current>>,
+    playing: Mutex<Option<Playing>>,
+    volume: Mutex<Volume>,
     events: mpsc::Sender<PlayerEvent>,
     cancel: CancellationToken,
 }
 
 #[derive(Debug)]
-struct Current {
+struct Playing {
+    entry: EntryId,
     handle: TrackHandle,
-    generation: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum PlayerEvent {
-    Enqueued,
-    TrackEnded { generation: u64 },
+    QueueChanged,
+    Ended { entry: EntryId, how: Finish },
 }
 
 /// What the player task needs besides the player itself.
@@ -69,7 +75,8 @@ impl GuildPlayer {
         let player = Arc::new(Self {
             guild_id,
             queue: Mutex::new(Queue::new(max_queue_len)),
-            current: Mutex::new(None),
+            playing: Mutex::new(None),
+            volume: Mutex::new(Volume::NORMAL),
             events,
             cancel,
         });
@@ -77,26 +84,70 @@ impl GuildPlayer {
         player
     }
 
-    pub(crate) fn enqueue(&self, tracks: Vec<TrackMeta>) -> Result<Added, UserError> {
-        let added = lock(&self.queue).push(tracks);
+    pub(crate) fn enqueue(&self, batch: Resolved) -> Result<Added, UserError> {
+        let added = self.update(|queue| queue.push(batch));
         if added.count == 0 {
             return Err(UserError::QueueFull);
         }
-        // why: a full channel already holds a wake-up, so dropping this one loses nothing
-        let _ = self.events.try_send(PlayerEvent::Enqueued);
         Ok(added)
     }
 
-    pub(crate) fn skip(&self) -> Result<(), UserError> {
-        self.with_current(TrackHandle::stop)
+    pub(crate) fn skip(&self) -> Result<Skipped, UserError> {
+        self.update(Queue::skip).ok_or(UserError::NothingPlaying)
+    }
+
+    pub(crate) fn skip_group(&self) -> Result<Skipped, UserError> {
+        self.update(Queue::skip_group)
+            .ok_or(UserError::NothingPlaying)
+    }
+
+    pub(crate) fn remove(&self, position: QueuePos) -> Result<Entry, UserError> {
+        self.update(|queue| queue.remove(position))
+            .ok_or(UserError::NoSuchPosition)
+    }
+
+    pub(crate) fn clear(&self) -> usize {
+        self.update(Queue::clear)
+    }
+
+    pub(crate) fn shuffle(&self) -> usize {
+        self.update(|queue| queue.shuffle(&mut rand::rng()))
+    }
+
+    pub(crate) fn set_loop_mode(&self, mode: LoopMode) {
+        self.update(|queue| queue.set_loop_mode(mode));
+    }
+
+    /// Reads the queue, e.g. to render it. Keep `read` short: the queue is locked meanwhile.
+    pub(crate) fn view<R>(&self, read: impl FnOnce(&Queue) -> R) -> R {
+        read(&lock(&self.queue))
     }
 
     pub(crate) fn set_paused(&self, paused: bool) -> Result<(), UserError> {
-        self.with_current(if paused {
-            TrackHandle::pause
-        } else {
-            TrackHandle::play
+        self.with_playing(|handle| {
+            if paused {
+                handle.pause()
+            } else {
+                handle.play()
+            }
         })
+    }
+
+    pub(crate) fn volume(&self) -> Volume {
+        *lock(&self.volume)
+    }
+
+    /// Applies to the playing track right away and to every track after it.
+    pub(crate) fn set_volume(&self, volume: Volume) {
+        *lock(&self.volume) = volume;
+        let _ = self.with_playing(|handle| handle.set_volume(volume.gain()));
+    }
+
+    /// A handle to the track songbird is playing, for reading its position.
+    pub(crate) fn playing_handle(&self) -> Option<TrackHandle> {
+        lock(&self.playing)
+            .as_ref()
+            .map(|playing| playing.handle.clone())
     }
 
     /// Ends the player task, which leaves voice and drops all guild state.
@@ -104,19 +155,29 @@ impl GuildPlayer {
         self.cancel.cancel();
     }
 
-    fn with_current<E>(
+    fn update<R>(&self, change: impl FnOnce(&mut Queue) -> R) -> R {
+        let result = change(&mut lock(&self.queue));
+        // why: a full channel already holds a wake-up, so dropping this one loses nothing
+        let _ = self.events.try_send(PlayerEvent::QueueChanged);
+        result
+    }
+
+    fn with_playing<E>(
         &self,
         action: impl FnOnce(&TrackHandle) -> Result<(), E>,
     ) -> Result<(), UserError> {
-        let current = lock(&self.current);
-        let current = current.as_ref().ok_or(UserError::NothingPlaying)?;
-        action(&current.handle).map_err(|_| UserError::NothingPlaying)
+        let playing = lock(&self.playing);
+        let playing = playing.as_ref().ok_or(UserError::NothingPlaying)?;
+        action(&playing.handle).map_err(|_| UserError::NothingPlaying)
     }
 
     async fn run(self: Arc<Self>, mut events: mpsc::Receiver<PlayerEvent>, deps: PlayerDeps) {
-        let mut generation = 0;
         loop {
-            let idle = lock(&self.current).is_none() && lock(&self.queue).is_empty();
+            tokio::select! {
+                () = self.cancel.cancelled() => break,
+                () = self.reconcile(&deps) => {}
+            }
+            let idle = lock(&self.queue).is_empty();
             let mut idle_timer = pin!(tokio::time::sleep(deps.idle_timeout));
             tokio::select! {
                 () = self.cancel.cancelled() => break,
@@ -125,67 +186,89 @@ impl GuildPlayer {
                         break;
                     }
                 }
-                Some(event) = events.recv() => {
-                    if self.should_advance(event) {
-                        generation += 1;
-                        tokio::select! {
-                            () = self.cancel.cancelled() => break,
-                            () = self.play_next(&deps, generation) => {}
-                        }
-                    }
-                }
+                Some(event) = events.recv() => self.on_event(event),
             }
         }
         self.shut_down(&deps).await;
     }
 
-    fn should_advance(&self, event: PlayerEvent) -> bool {
-        let mut current = lock(&self.current);
-        match event {
-            PlayerEvent::Enqueued => current.is_none(),
-            PlayerEvent::TrackEnded { generation } => {
-                let ended = current.as_ref().is_some_and(|c| c.generation == generation);
-                if ended {
-                    *current = None;
-                }
-                ended
-            }
+    fn on_event(&self, event: PlayerEvent) {
+        let PlayerEvent::Ended { entry, how } = event else {
+            return;
+        };
+        let mut playing = lock(&self.playing);
+        if playing.as_ref().is_some_and(|p| p.entry == entry) {
+            *playing = None;
+            drop(playing);
+            lock(&self.queue).finish(entry, how);
         }
     }
 
-    async fn play_next(&self, deps: &PlayerDeps, generation: u64) {
+    /// Makes songbird play the queue's current track, starting or stopping as needed.
+    async fn reconcile(&self, deps: &PlayerDeps) {
         loop {
-            let Some(track) = lock(&self.queue).pop_next() else {
-                return;
-            };
-            let input = match deps.sources.open(&track).await {
-                Ok(input) => input,
+            // why: cloned so the queue isn't locked while the stream is being opened
+            let wanted = lock(&self.queue)
+                .current()
+                .map(|entry| (entry.id, entry.track.clone()));
+            let wanted_id = wanted.as_ref().map(|(id, _)| *id);
+            {
+                let mut playing = lock(&self.playing);
+                if playing.as_ref().map(|p| p.entry) == wanted_id {
+                    return;
+                }
+                if let Some(old) = playing.take() {
+                    let _ = old.handle.stop();
+                }
+            }
+            let Some((id, track)) = wanted else { return };
+
+            let input = deps.sources.open(&track).await;
+            if lock(&self.queue).current().map(|entry| entry.id) != Some(id) {
+                continue;
+            }
+            let started = match input {
+                Ok(input) => self.start(deps, id, &track, input).await,
                 Err(error) => {
                     warn!(guild_id = %self.guild_id, url = %track.url, %error, "skipping unplayable track");
-                    continue;
+                    false
                 }
             };
-            let call = deps.songbird.get_or_insert(self.guild_id);
-            let handle = call.lock().await.play_only_input(input);
-            let url: Arc<str> = track.url.into();
-            let watched = [TrackEvent::End, TrackEvent::Error]
-                .into_iter()
-                .all(|kind| {
-                    let notifier = TrackEndNotifier {
-                        events: self.events.clone(),
-                        generation,
-                        guild_id: self.guild_id,
-                        url: Arc::clone(&url),
-                        kind,
-                    };
-                    handle.add_event(Event::Track(kind), notifier).is_ok()
-                });
-            if watched {
-                debug!(guild_id = %self.guild_id, %url, "track started");
-                *lock(&self.current) = Some(Current { handle, generation });
+            if started {
                 return;
             }
+            lock(&self.queue).finish(id, Finish::Failed);
         }
+    }
+
+    async fn start(
+        &self,
+        deps: &PlayerDeps,
+        entry: EntryId,
+        track: &TrackMeta,
+        input: Input,
+    ) -> bool {
+        let call = deps.songbird.get_or_insert(self.guild_id);
+        let handle = call.lock().await.play_only_input(input);
+        let _ = handle.set_volume(self.volume().gain());
+        let url: Arc<str> = track.url.as_ref().into();
+        let watched = [TrackEvent::End, TrackEvent::Error]
+            .into_iter()
+            .all(|kind| {
+                let notifier = TrackEndNotifier {
+                    events: self.events.clone(),
+                    entry,
+                    guild_id: self.guild_id,
+                    url: Arc::clone(&url),
+                    kind,
+                };
+                handle.add_event(Event::Track(kind), notifier).is_ok()
+            });
+        if watched {
+            debug!(guild_id = %self.guild_id, %url, "track started");
+            *lock(&self.playing) = Some(Playing { entry, handle });
+        }
+        watched
     }
 
     /// Removes this player from the map only if nothing was queued in the meantime.
@@ -202,9 +285,9 @@ impl GuildPlayer {
     async fn shut_down(self: Arc<Self>, deps: &PlayerDeps) {
         deps.players
             .remove_if(&self.guild_id, |_, player| Arc::ptr_eq(player, &self));
-        lock(&self.queue).clear();
-        if let Some(current) = lock(&self.current).take() {
-            let _ = current.handle.stop();
+        *lock(&self.queue) = Queue::new(NonZeroUsize::MIN);
+        if let Some(playing) = lock(&self.playing).take() {
+            let _ = playing.handle.stop();
         }
         if let Err(error) = deps.songbird.remove(self.guild_id).await {
             debug!(guild_id = %self.guild_id, %error, "voice already gone");
@@ -215,7 +298,7 @@ impl GuildPlayer {
 
 struct TrackEndNotifier {
     events: mpsc::Sender<PlayerEvent>,
-    generation: u64,
+    entry: EntryId,
     guild_id: Id<GuildMarker>,
     url: Arc<str>,
     kind: TrackEvent,
@@ -224,18 +307,25 @@ struct TrackEndNotifier {
 #[async_trait::async_trait]
 impl EventHandler for TrackEndNotifier {
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
-        // why: songbird fires End and Error for a failed track; report the cause only once
-        if let (TrackEvent::Error, EventContext::Track(tracks)) = (self.kind, ctx) {
-            for (state, _) in *tracks {
-                if let PlayMode::Errored(error) = &state.playing {
+        let EventContext::Track(tracks) = ctx else {
+            return None;
+        };
+        // why: songbird fires both End and Error for a failed track, in either order; both see
+        // the errored state, so either one alone classifies the ending correctly
+        let mut how = Finish::Played;
+        for (state, _) in *tracks {
+            if let PlayMode::Errored(error) = &state.playing {
+                how = Finish::Failed;
+                if self.kind == TrackEvent::Error {
                     warn!(guild_id = %self.guild_id, url = %self.url, %error, "track failed to play");
                 }
             }
         }
         let _ = self
             .events
-            .send(PlayerEvent::TrackEnded {
-                generation: self.generation,
+            .send(PlayerEvent::Ended {
+                entry: self.entry,
+                how,
             })
             .await;
         None

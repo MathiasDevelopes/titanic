@@ -1,11 +1,19 @@
 //! Slash command definitions, the shared [`Command`] trait, and the single dispatcher.
 
+mod clear;
+mod nowplaying;
 mod pause;
 mod play;
+mod queue;
+mod remove;
+mod repeat;
 mod respond;
+mod shuffle;
 mod skip;
 mod stop;
+mod view;
 mod voice;
+mod volume;
 
 use std::sync::Arc;
 
@@ -78,9 +86,16 @@ macro_rules! registry {
 registry![
     play::Play,
     skip::Skip,
-    stop::Stop,
     pause::Pause,
-    pause::Resume
+    pause::Resume,
+    stop::Stop,
+    queue::ShowQueue,
+    nowplaying::NowPlaying,
+    remove::Remove,
+    clear::Clear,
+    shuffle::Shuffle,
+    repeat::Loop,
+    volume::SetVolume,
 ];
 
 /// Defers, runs, and answers one interaction, logging any error exactly once.
@@ -126,5 +141,18 @@ pub(crate) async fn handle(app: Arc<App>, interaction: Interaction) {
 
     if let Err(error) = responder.edit(reply).await {
         warn!(%error, "failed to send reply");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_definition_passes_discord_validation() {
+        for definition in definitions() {
+            let result = twilight_validate::command::command(&definition);
+            assert!(result.is_ok(), "/{}: {result:?}", definition.name);
+        }
     }
 }

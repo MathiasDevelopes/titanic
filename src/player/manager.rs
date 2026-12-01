@@ -15,7 +15,7 @@ use super::{
 use crate::{
     config::Config,
     error::{BotError, UserError},
-    sources::{Sources, TrackMeta},
+    sources::{Resolved, Sources},
 };
 
 /// Owns every guild's player and the voice connections behind them.
@@ -71,14 +71,14 @@ impl PlayerManager {
     pub(crate) fn enqueue(
         &self,
         guild_id: Id<GuildMarker>,
-        tracks: Vec<TrackMeta>,
+        batch: Resolved,
     ) -> Result<Added, UserError> {
         // why: queueing while holding the map entry makes this atomic with an idle player retiring
         let player = self
             .players
             .entry(guild_id)
             .or_insert_with(|| self.spawn(guild_id));
-        player.enqueue(tracks)
+        player.enqueue(batch)
     }
 
     fn spawn(&self, guild_id: Id<GuildMarker>) -> Arc<GuildPlayer> {

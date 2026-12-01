@@ -3551,6 +3551,7 @@ dependencies = [
  "async-trait",
  "dashmap",
  "dotenvy",
+ "rand 0.9.5",
  "reqwest",
  "serde",
  "serde_json",
@@ -3567,6 +3568,7 @@ dependencies = [
  "twilight-interactions",
  "twilight-model",
  "twilight-util",
+ "twilight-validate",
  "url",
 ]
 
