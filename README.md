@@ -10,7 +10,8 @@ publishes `ghcr.io/mathiasdevelopes/titanic:latest` (plus a `sha-…` tag, and `
 tags) through `.github/workflows/container.yml`.
 
 ```sh
-docker run -d --name titanic --restart unless-stopped --env-file .env ghcr.io/mathiasdevelopes/titanic:latest
+echo "DISCORD_TOKEN=your-token" > .env
+docker compose up -d
 ```
 
 To build it yourself instead: `docker build -t titanic .`
