@@ -8,10 +8,14 @@ WORKDIR /src
 # why: rust-toolchain.toml is left out; the image tag pins the same toolchain without
 # rustup downloading clippy/rustfmt into a release build
 COPY Cargo.toml Cargo.lock ./
+# why: dependencies get their own layer, reused (also from the CI cache) until Cargo.toml or
+# Cargo.lock change; only the bot itself and the final LTO link are rebuilt per commit
+RUN mkdir src && echo "fn main() {}" > src/main.rs \
+    && cargo build --release --locked \
+    && rm -rf src
 COPY src ./src
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked && cp target/release/titanic /titanic
+# why: the placeholder build must not look newer than the real main.rs
+RUN touch src/main.rs && cargo build --release --locked && cp target/release/titanic /titanic
 
 FROM denoland/deno:bin-2.9.8 AS deno
 
