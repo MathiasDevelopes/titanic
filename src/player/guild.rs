@@ -2,7 +2,7 @@ use std::{
     num::NonZeroUsize,
     pin::pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dashmap::DashMap;
@@ -11,7 +11,7 @@ use songbird::{
     input::Input,
     tracks::{PlayMode, TrackHandle},
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{debug, info, warn};
 use twilight_model::id::{Id, marker::GuildMarker};
@@ -22,13 +22,15 @@ use super::{
 };
 use crate::{
     error::UserError,
-    sources::{Resolved, Sources, TrackMeta},
+    sources::{Resolved, SourceError, Sources, TrackMeta},
 };
 
 pub(super) type PlayerMap = DashMap<Id<GuildMarker>, Arc<GuildPlayer>>;
 
 // why: events are wake-up signals; a few in flight is plenty and keeps memory fixed
 const EVENT_CAPACITY: usize = 8;
+// why: YouTube stream URLs expire about 6 h after extraction; refetch well before that
+const PRELOAD_MAX_AGE: Duration = Duration::from_hours(4);
 
 /// Per-guild playback state. Commands change the [`Queue`]; a single task per guild
 /// (see [`GuildPlayer::run`]) then makes songbird play whatever the queue says is current.
@@ -172,11 +174,13 @@ impl GuildPlayer {
     }
 
     async fn run(self: Arc<Self>, mut events: mpsc::Receiver<PlayerEvent>, deps: PlayerDeps) {
+        let mut preload = None;
         loop {
             tokio::select! {
                 () = self.cancel.cancelled() => break,
-                () = self.reconcile(&deps) => {}
+                () = self.reconcile(&deps, &mut preload) => {}
             }
+            self.refresh_preload(&deps, &mut preload);
             let idle = lock(&self.queue).is_empty();
             let mut idle_timer = pin!(tokio::time::sleep(deps.idle_timeout));
             tokio::select! {
@@ -205,7 +209,7 @@ impl GuildPlayer {
     }
 
     /// Makes songbird play the queue's current track, starting or stopping as needed.
-    async fn reconcile(&self, deps: &PlayerDeps) {
+    async fn reconcile(&self, deps: &PlayerDeps, preload: &mut Option<Preload>) {
         loop {
             // why: cloned so the queue isn't locked while the stream is being opened
             let wanted = lock(&self.queue)
@@ -223,7 +227,10 @@ impl GuildPlayer {
             }
             let Some((id, track)) = wanted else { return };
 
-            let input = deps.sources.open(&track).await;
+            let input = match preload.take_if(|preload| preload.entry == id) {
+                Some(ready) => ready.into_input(&deps.sources, &track).await,
+                None => deps.sources.open(&track).await,
+            };
             if lock(&self.queue).current().map(|entry| entry.id) != Some(id) {
                 continue;
             }
@@ -271,6 +278,18 @@ impl GuildPlayer {
         watched
     }
 
+    /// Starts preparing whatever plays next, so it can start the moment the current track ends.
+    fn refresh_preload(&self, deps: &PlayerDeps, preload: &mut Option<Preload>) {
+        let next = lock(&self.queue)
+            .peek_next()
+            .map(|entry| (entry.id, entry.track.clone()));
+        match next {
+            Some((id, _)) if preload.as_ref().is_some_and(|p| p.entry == id) => {}
+            Some((id, track)) => *preload = Some(Preload::start(id, track, &deps.sources)),
+            None => *preload = None,
+        }
+    }
+
     /// Removes this player from the map only if nothing was queued in the meantime.
     fn try_retire(self: &Arc<Self>, players: &PlayerMap) -> bool {
         let removed = players.remove_if(&self.guild_id, |_, player| {
@@ -293,6 +312,47 @@ impl GuildPlayer {
             debug!(guild_id = %self.guild_id, %error, "voice already gone");
         }
         info!(guild_id = %self.guild_id, "left voice");
+    }
+}
+
+/// The next track's stream, opened in the background while the current track plays.
+// why: opening means running yt-dlp and waiting out YouTube's pre-roll ad delay, several
+// seconds that would otherwise be silence between tracks; at most one exists per guild
+struct Preload {
+    entry: EntryId,
+    started: Instant,
+    task: JoinHandle<Result<Input, SourceError>>,
+}
+
+impl Preload {
+    fn start(entry: EntryId, track: TrackMeta, sources: &Arc<Sources>) -> Self {
+        let sources = Arc::clone(sources);
+        Self {
+            entry,
+            started: Instant::now(),
+            task: tokio::spawn(async move { sources.open(&track).await }),
+        }
+    }
+
+    /// The preloaded stream, or a freshly opened one if preloading failed or went stale.
+    async fn into_input(
+        mut self,
+        sources: &Sources,
+        track: &TrackMeta,
+    ) -> Result<Input, SourceError> {
+        if self.started.elapsed() < PRELOAD_MAX_AGE
+            && let Ok(Ok(input)) = (&mut self.task).await
+        {
+            return Ok(input);
+        }
+        sources.open(track).await
+    }
+}
+
+// why: the task is owned, not detached; dropping a preload cancels it and kills its yt-dlp
+impl Drop for Preload {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
