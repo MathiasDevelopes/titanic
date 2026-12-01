@@ -5,12 +5,15 @@ Read [`AGENTS.md`](./AGENTS.md) and [`CODERULES.md`](./CODERULES.md) before cont
 
 ## Running with Docker
 
-The image bundles yt-dlp and deno, so nothing else is needed on the host.
+The image bundles yt-dlp and deno, so nothing else is needed on the host. Every push to `main`
+publishes `ghcr.io/mathiasdevelopes/titanic:latest` (plus a `sha-…` tag, and `X.Y.Z` for `vX.Y.Z`
+tags) through `.github/workflows/container.yml`.
 
 ```sh
-docker build -t titanic .
-docker run -d --name titanic --restart unless-stopped --env-file .env titanic
+docker run -d --name titanic --restart unless-stopped --env-file .env ghcr.io/mathiasdevelopes/titanic:latest
 ```
+
+To build it yourself instead: `docker build -t titanic .`
 
 ## Running without Docker
 
