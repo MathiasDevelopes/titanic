@@ -106,8 +106,12 @@ Rules:
   tokens, stack info) MUST NOT reach Discord.
 
 ### 3.5 Documentation and comments
-- Every `pub` item gets a `///` doc comment saying **what** it does and anything surprising.
-- Comments explain **why**, not what. Use `// why:` for design decisions, especially
+- **Keep comments to a minimum.** Code MUST explain itself through clear names, small
+  functions, and types. If you need a comment to say *what* code does, rename or restructure
+  it instead.
+- `///` doc comments only where a `pub` item's name and signature don't already say it all,
+  or where its behaviour is surprising. Do not restate the name in prose.
+- The comments that remain explain **why**. Use `// why:` for design decisions, especially
   memory/CPU trade-offs.
 - No commented-out code. Delete it, since git remembers.
 - `TODO` is allowed only with context: `// TODO(perf): ...`. `todo!()` and
@@ -220,7 +224,9 @@ These rules exist because low RAM and CPU use is the point of this project.
 - Shuffle and other randomness take an injectable RNG (`&mut impl Rng`) so tests are
   deterministic.
 - Tests needing a real Discord token or network are `#[ignore]` and documented.
-- Fixing a bug MUST include a regression test when the bug was in testable code.
+- Fixing a non-trivial bug in testable code MUST include a regression test.
+- Do **not** add a test when fixing an obvious mistake that should never have existed (a
+  typo, a wrong constant, a missed call). Such tests only add bloat.
 - `unwrap`/`expect` are allowed in tests (configured in `clippy.toml`).
 
 ---

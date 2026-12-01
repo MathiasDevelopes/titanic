@@ -130,7 +130,7 @@ Append the result to `docs/PERF.md` (date, commit, scenario, idle RSS, RSS while
 - [ ] All required checks pass
 - [ ] New logic has unit tests (pure logic is required, Discord I/O glue is optional)
 - [ ] No duplicated logic introduced (you searched first)
-- [ ] Public items have doc comments, and non-obvious decisions have a `// why:` comment
+- [ ] Code is self-explanatory with minimal comments; non-obvious decisions have a `// why:` comment
 - [ ] No new dependency without a one-line justification in the PR/commit message
 - [ ] `docs/PERF.md` updated if memory/CPU-relevant
 - [ ] Summary to the human lists what changed, what was not done, and any open questions
