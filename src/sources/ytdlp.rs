@@ -68,6 +68,8 @@ impl YtDlp {
     pub(super) async fn stream(&self, url: &str) -> Result<StreamInfo, SourceError> {
         let stdout = self
             .run(&[
+                // why: stream URLs are locked to the requesting IP; the HTTP client is IPv4-only too
+                "--force-ipv4",
                 "--no-playlist",
                 "--format",
                 AUDIO_FORMAT,

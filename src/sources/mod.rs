@@ -4,7 +4,10 @@ mod query;
 mod spotify;
 mod ytdlp;
 
-use std::num::NonZeroU32;
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    num::NonZeroU32,
+};
 
 use reqwest::Client;
 use songbird::input::{HttpRequest, Input};
@@ -64,13 +67,16 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    pub(crate) fn new(config: &Config) -> Self {
-        let http = Client::new();
-        Self {
+    pub(crate) fn new(config: &Config) -> Result<Self, SourceError> {
+        // why: must match yt-dlp's `--force-ipv4`, or YouTube rejects the stream URL with 403
+        let http = Client::builder()
+            .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+            .build()?;
+        Ok(Self {
             ytdlp: YtDlp::new(config),
             spotify: Spotify::new(http.clone(), config),
             http,
-        }
+        })
     }
 
     pub(crate) async fn resolve(&self, query: &Query) -> Result<Vec<TrackMeta>, SourceError> {
@@ -137,7 +143,7 @@ mod tests {
                 .or_else(|| (key == "DISCORD_TOKEN").then(|| "unused".to_owned()))
         })
         .unwrap();
-        let sources = Sources::new(&config);
+        let sources = Sources::new(&config).unwrap();
 
         let tracks = sources
             .resolve(&Query::parse("rick astley never gonna give you up").unwrap())
@@ -162,7 +168,7 @@ mod tests {
                 .or_else(|| (key == "DISCORD_TOKEN").then(|| "unused".to_owned()))
         })
         .unwrap();
-        let sources = Sources::new(&config);
+        let sources = Sources::new(&config).unwrap();
         let album = Query::parse("https://open.spotify.com/album/6DEjYFkNZh67HP7R9PSZvv").unwrap();
         assert_eq!(sources.resolve(&album).await.unwrap().len(), 15);
 

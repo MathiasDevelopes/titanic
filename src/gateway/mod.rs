@@ -34,6 +34,8 @@ pub(crate) enum StartupError {
     Body(#[from] twilight_http::response::DeserializeBodyError),
     #[error("starting shards: {0}")]
     Shards(#[from] twilight_gateway::error::StartRecommendedError),
+    #[error("sources: {0}")]
+    Sources(#[from] crate::sources::SourceError),
 }
 
 /// Runs the bot until `shutdown` is cancelled, then leaves all voice channels and closes shards.
@@ -58,7 +60,7 @@ pub(crate) async fn run(config: Config, shutdown: CancellationToken) -> Result<(
             .collect(),
     );
     let songbird = Arc::new(Songbird::twilight(Arc::new(senders), bot_id));
-    let sources = Arc::new(Sources::new(&config));
+    let sources = Arc::new(Sources::new(&config)?);
     let app = Arc::new(App {
         http,
         cache: DefaultInMemoryCache::builder()
