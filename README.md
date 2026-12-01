@@ -3,7 +3,16 @@
 A Discord music bot in Rust that keeps RAM and CPU use per guild as low as possible.
 Read [`AGENTS.md`](./AGENTS.md) and [`CODERULES.md`](./CODERULES.md) before contributing.
 
-## Running
+## Running with Docker
+
+The image bundles yt-dlp and deno, so nothing else is needed on the host.
+
+```sh
+docker build -t titanic .
+docker run -d --name titanic --restart unless-stopped --env-file .env titanic
+```
+
+## Running without Docker
 
 Requirements on the host:
 
