@@ -1,8 +1,6 @@
-use std::borrow::Cow;
-
 use url::Url;
 
-use super::SourceError;
+use super::{SourceError, spotify::SpotifyLink};
 
 const YOUTUBE_HOSTS: &[&str] = &[
     "youtube.com",
@@ -11,11 +9,13 @@ const YOUTUBE_HOSTS: &[&str] = &[
     "music.youtube.com",
     "youtu.be",
 ];
+const SPOTIFY_HOST: &str = "open.spotify.com";
 
-/// Untrusted `/play` input, parsed once into something safe to hand to yt-dlp.
+/// Untrusted `/play` input, parsed once into something safe to resolve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Query {
-    Url(Url),
+    YouTube(Url),
+    Spotify(SpotifyLink),
     Search(Box<str>),
 }
 
@@ -25,28 +25,24 @@ impl Query {
         if input.is_empty() {
             return Err(SourceError::EmptyQuery);
         }
-        match Url::parse(input) {
-            Ok(url) if matches!(url.scheme(), "http" | "https") => {
-                if url
-                    .host_str()
-                    .is_some_and(|host| YOUTUBE_HOSTS.contains(&host))
-                {
-                    Ok(Self::Url(url))
-                } else {
-                    Err(SourceError::UnsupportedUrl)
-                }
-            }
+        let Ok(url) = Url::parse(input) else {
+            return Ok(Self::Search(input.into()));
+        };
+        let host = url.host_str().unwrap_or_default();
+        match url.scheme() {
+            "http" | "https" if YOUTUBE_HOSTS.contains(&host) => Ok(Self::YouTube(url)),
+            "http" | "https" if host == SPOTIFY_HOST => spotify(&url),
+            "spotify" => spotify(&url),
+            "http" | "https" => Err(SourceError::UnsupportedUrl),
             _ => Ok(Self::Search(input.into())),
         }
     }
+}
 
-    // why: the `ytsearch1:` prefix also guarantees a search can never start with `-`
-    pub(crate) fn ytdlp_target(&self) -> Cow<'_, str> {
-        match self {
-            Self::Url(url) => Cow::Borrowed(url.as_str()),
-            Self::Search(text) => Cow::Owned(format!("ytsearch1:{text}")),
-        }
-    }
+fn spotify(url: &Url) -> Result<Query, SourceError> {
+    SpotifyLink::from_url(url)
+        .map(Query::Spotify)
+        .ok_or(SourceError::UnsupportedUrl)
 }
 
 #[cfg(test)]
@@ -65,12 +61,27 @@ mod tests {
             "https://youtu.be/dQw4w9WgXcQ",
             "https://music.youtube.com/playlist?list=PL123",
         ] {
-            assert!(matches!(Query::parse(url), Ok(Query::Url(_))), "{url}");
+            assert!(matches!(Query::parse(url), Ok(Query::YouTube(_))), "{url}");
         }
     }
 
     #[test]
-    fn other_hosts_and_schemes_are_rejected() {
+    fn spotify_links_and_uris_are_accepted() {
+        for url in [
+            "https://open.spotify.com/album/6DEjYFkNZh67HP7R9PSZvv",
+            "spotify:track:4PTG3Z6ehGkBFwjybzWkR8",
+        ] {
+            assert!(matches!(Query::parse(url), Ok(Query::Spotify(_))), "{url}");
+        }
+        let podcast = "https://open.spotify.com/episode/512ojhOuo1ktJprKbVcKyQ";
+        assert!(matches!(
+            Query::parse(podcast),
+            Err(SourceError::UnsupportedUrl)
+        ));
+    }
+
+    #[test]
+    fn other_hosts_are_rejected() {
         for url in [
             "https://example.com/a.mp3",
             "http://youtube.com.evil.io/watch",
@@ -84,11 +95,5 @@ mod tests {
             Query::parse("file:///etc/passwd"),
             Ok(Query::Search(_))
         ));
-    }
-
-    #[test]
-    fn leading_dash_search_cannot_become_a_flag() {
-        let query = Query::parse("--exec rm").unwrap();
-        assert_eq!(query.ytdlp_target(), "ytsearch1:--exec rm");
     }
 }

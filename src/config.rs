@@ -10,6 +10,8 @@ pub(crate) struct Config {
     pub(crate) idle_timeout: Duration,
     pub(crate) max_queue_len: NonZeroUsize,
     pub(crate) max_playlist_import: NonZeroUsize,
+    pub(crate) http_timeout: Duration,
+    pub(crate) max_page_bytes: NonZeroUsize,
 }
 
 // why: hand-written so the token can never end up in a log line
@@ -24,6 +26,8 @@ impl fmt::Debug for Config {
             .field("idle_timeout", &self.idle_timeout)
             .field("max_queue_len", &self.max_queue_len)
             .field("max_playlist_import", &self.max_playlist_import)
+            .field("http_timeout", &self.http_timeout)
+            .field("max_page_bytes", &self.max_page_bytes)
             .finish()
     }
 }
@@ -65,6 +69,8 @@ impl Config {
             idle_timeout: seconds("IDLE_TIMEOUT_SECS", 300)?,
             max_queue_len: parsed("MAX_QUEUE_LEN", 500)?,
             max_playlist_import: parsed("MAX_PLAYLIST_IMPORT", 200)?,
+            http_timeout: seconds("HTTP_TIMEOUT_SECS", 10)?,
+            max_page_bytes: parsed("MAX_PAGE_BYTES", 1024 * 1024)?,
         })
     }
 }

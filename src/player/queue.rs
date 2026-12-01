@@ -53,12 +53,14 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::Origin;
 
     fn track(n: usize) -> TrackMeta {
         TrackMeta {
             url: format!("u{n}").into(),
             title: format!("t{n}").into(),
             duration_secs: None,
+            origin: Origin::YouTube,
         }
     }
 

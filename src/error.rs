@@ -47,9 +47,10 @@ impl BotError {
                 SourceError::UnsupportedUrl => text::UNSUPPORTED_URL,
                 SourceError::NoResults => text::NO_RESULTS,
                 SourceError::Timeout => text::SOURCE_TIMEOUT,
-                SourceError::Spawn(_) | SourceError::Failed { .. } | SourceError::Malformed(_) => {
-                    text::SOURCE_FAILED
-                }
+                SourceError::Spawn(_)
+                | SourceError::Http(_)
+                | SourceError::Failed { .. }
+                | SourceError::Malformed(_) => text::SOURCE_FAILED,
             },
             Self::Discord(_) | Self::Voice(_) | Self::CommandParse(_) | Self::UnknownCommand(_) => {
                 text::INTERNAL

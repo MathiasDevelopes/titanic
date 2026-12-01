@@ -10,3 +10,4 @@ RSS is "Maximum resident set size" from `/usr/bin/time -v ./target/release/titan
 | Date | Commit | Scenario | Idle RSS | Playing RSS | Release binary | Notes |
 |---|---|---|---|---|---|---|
 | 2026-12-01 | 584dec8 | baseline (YouTube groundwork) | not measured: no Discord token in CI env | not measured | 15.2 MB (stripped, fat LTO) | first entry; measure RSS on first real deploy. cargo-bloat not installed |
+| 2026-12-01 | feat: Spotify resolver | binary size after adding Spotify links | not measured: no Discord token | not measured | 15.25 MB (+56 KB) | queued TrackMeta stays 40 B (1-byte origin fits in padding); each Spotify track costs one extra flat `ytsearch5` yt-dlp run when it starts playing |

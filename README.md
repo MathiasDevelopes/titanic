@@ -29,3 +29,8 @@ The bot only needs the `GUILDS` and `GUILD_VOICE_STATES` intents (no privileged 
 ## Commands
 
 `/play <link or search>`, `/skip`, `/pause`, `/resume`, `/stop`
+
+`/play` accepts YouTube links, search terms, and Spotify track, album, and playlist links.
+Spotify audio is never streamed: each track's metadata is read from Spotify's public embed page
+(no API key) and matched on YouTube by title and duration right before it plays. Spotify only
+exposes the first 100 tracks of a playlist this way.

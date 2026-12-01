@@ -3552,6 +3552,7 @@ dependencies = [
  "dashmap",
  "dotenvy",
  "reqwest",
+ "serde",
  "serde_json",
  "songbird",
  "symphonia",

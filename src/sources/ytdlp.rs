@@ -3,7 +3,7 @@ use std::{ffi::OsStr, num::NonZeroUsize, path::PathBuf, process::Stdio, time::Du
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::{process::Command, sync::Semaphore};
 
-use super::{Query, SourceError, TrackMeta};
+use super::{Origin, SourceError, TrackMeta};
 use crate::config::Config;
 
 // why: Opus in WebM lets songbird forward packets without decoding or re-encoding
@@ -35,9 +35,9 @@ impl YtDlp {
         }
     }
 
-    pub(super) async fn resolve(&self, query: &Query) -> Result<Vec<TrackMeta>, SourceError> {
+    /// Lightweight metadata for a `YouTube` URL (video or playlist) or a `ytsearchN:` target.
+    pub(super) async fn resolve(&self, target: &str) -> Result<Vec<TrackMeta>, SourceError> {
         let limit = self.playlist_limit.to_string();
-        let target = query.ytdlp_target();
         let stdout = self
             .run(&[
                 "--flat-playlist",
@@ -46,7 +46,7 @@ impl YtDlp {
                 "--print",
                 TRACK_LINE,
                 "--",
-                &target,
+                target,
             ])
             .await?;
         let tracks: Vec<TrackMeta> = stdout.lines().filter_map(parse_track_line).collect();
@@ -55,6 +55,14 @@ impl YtDlp {
         } else {
             Ok(tracks)
         }
+    }
+
+    pub(super) async fn search(
+        &self,
+        terms: &str,
+        results: usize,
+    ) -> Result<Vec<TrackMeta>, SourceError> {
+        self.resolve(&search_target(terms, results)).await
     }
 
     pub(super) async fn stream(&self, url: &str) -> Result<StreamInfo, SourceError> {
@@ -107,6 +115,11 @@ impl YtDlp {
     }
 }
 
+// why: the `ytsearchN:` prefix also guarantees user text can never start with `-`
+fn search_target(terms: &str, results: usize) -> String {
+    format!("ytsearch{results}:{terms}")
+}
+
 fn parse_track_line(line: &str) -> Option<TrackMeta> {
     let mut fields = line.splitn(3, '\t');
     let id = fields.next()?;
@@ -119,6 +132,7 @@ fn parse_track_line(line: &str) -> Option<TrackMeta> {
         url: format!("https://www.youtube.com/watch?v={id}").into(),
         title: title.into(),
         duration_secs: parse_duration(duration),
+        origin: Origin::YouTube,
     })
 }
 
@@ -196,6 +210,11 @@ mod tests {
             track.duration_secs.map(std::num::NonZeroU32::get),
             Some(212)
         );
+    }
+
+    #[test]
+    fn leading_dash_search_cannot_become_a_flag() {
+        assert_eq!(search_target("--exec rm", 1), "ytsearch1:--exec rm");
     }
 
     #[test]

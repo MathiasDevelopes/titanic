@@ -11,11 +11,11 @@ use crate::{
 #[derive(Debug, CommandModel, CreateCommand)]
 #[command(
     name = "play",
-    desc = "Play a YouTube video or playlist, or search YouTube",
+    desc = "Play a YouTube or Spotify link, or search YouTube",
     contexts = "guild"
 )]
 pub(super) struct Play {
-    #[command(desc = "YouTube link or search terms", max_length = 300)]
+    #[command(desc = "YouTube/Spotify link or search terms", max_length = 300)]
     query: String,
 }
 
