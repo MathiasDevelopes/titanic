@@ -104,6 +104,10 @@ Placement rules:
   `#[expect(lint, reason = "...")]` with a real reason, or fix the code.
 - Never add `unsafe`. The crate is `#![forbid(unsafe_code)]`.
 - Never log, print, or commit the bot token or any secret.
+- `README.md` is a short overview: what the bot is, how to run it, and where these rules are.
+  Do not add command lists, feature explanations, or setup details for every option. Discord
+  shows command help, and design notes belong in commit messages and code. Change the README
+  only when how to run the bot changes.
 
 ### Required checks (must all pass before you say "done")
 ```sh
