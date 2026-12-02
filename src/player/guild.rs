@@ -1,7 +1,7 @@
 use std::{
     num::NonZeroUsize,
     pin::pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -23,6 +23,7 @@ use super::{
 use crate::{
     error::UserError,
     sources::{Resolved, SourceError, Sources, TrackMeta},
+    sync::lock,
 };
 
 pub(super) type PlayerMap = DashMap<Id<GuildMarker>, Arc<GuildPlayer>>;
@@ -390,9 +391,4 @@ impl EventHandler for TrackEndNotifier {
             .await;
         None
     }
-}
-
-// why: every critical section is a plain field update, so a poisoned lock still holds valid data
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

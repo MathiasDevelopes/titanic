@@ -6,6 +6,7 @@ mod error;
 mod gateway;
 mod player;
 mod sources;
+mod sync;
 mod ui;
 
 use anyhow::Context as _;
