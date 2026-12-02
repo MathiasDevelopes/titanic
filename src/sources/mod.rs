@@ -1,5 +1,6 @@
 //! Turns user queries into queue metadata and, right before playback, into a playable stream.
 
+mod cache;
 mod query;
 mod spotify;
 mod ytdlp;
@@ -7,17 +8,19 @@ mod ytdlp;
 use std::{
     net::{IpAddr, Ipv4Addr},
     num::NonZeroU32,
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use reqwest::Client;
 use songbird::input::{HttpRequest, Input};
 
-use crate::config::Config;
+use crate::{config::Config, sync::lock};
 
+use cache::Lru;
 pub(crate) use query::Query;
 use spotify::Spotify;
-use ytdlp::YtDlp;
+use ytdlp::{StreamInfo, YtDlp};
 
 /// Lightweight queue entry. The stream URL is only extracted when the track is about to play.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +78,10 @@ pub(crate) struct Sources {
     ytdlp: YtDlp,
     spotify: Spotify,
     http: Client,
+    /// `YouTube` video URL → its extracted stream, shared by every guild.
+    streams: Mutex<Lru<StreamInfo>>,
+    /// Spotify track URL → the `YouTube` video it was matched to.
+    matches: Mutex<Lru<Box<str>>>,
 }
 
 impl Sources {
@@ -87,6 +94,8 @@ impl Sources {
             ytdlp: YtDlp::new(config),
             spotify: Spotify::new(http.clone(), config),
             http,
+            streams: Mutex::new(Lru::new(config.stream_cache_size)),
+            matches: Mutex::new(Lru::new(config.match_cache_size)),
         })
     }
 
@@ -107,15 +116,12 @@ impl Sources {
         let url = match track.origin {
             Origin::YouTube => &track.url,
             Origin::Spotify => {
-                matched = self.find_on_youtube(track).await?;
-                &matched.url
+                matched = self.youtube_match(track).await?;
+                &matched
             }
         };
-        let stream = self.ytdlp.stream(url).await?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        if let Some(wait) = stream.wait_before_fetch(now) {
+        let stream = self.stream(url, track.duration_secs).await?;
+        if let Some(wait) = stream.wait_before_fetch(unix_now()) {
             tracing::debug!(%url, ?wait, "waiting for YouTube to release the stream");
             tokio::time::sleep(wait).await;
         }
@@ -128,15 +134,55 @@ impl Sources {
         .into())
     }
 
-    async fn find_on_youtube(&self, track: &TrackMeta) -> Result<TrackMeta, SourceError> {
+    /// Drops what is cached for `track`, e.g. after its stream failed to play.
+    pub(crate) fn forget(&self, track: &TrackMeta) {
+        let youtube = match track.origin {
+            Origin::YouTube => Some(track.url.clone()),
+            Origin::Spotify => lock(&self.matches).remove(&track.url),
+        };
+        if let Some(url) = youtube {
+            lock(&self.streams).remove(&url);
+        }
+    }
+
+    async fn stream(
+        &self,
+        url: &str,
+        duration_secs: Option<NonZeroU32>,
+    ) -> Result<StreamInfo, SourceError> {
+        let now = unix_now();
+        let cached = lock(&self.streams).get(url);
+        if let Some(stream) = cached.filter(|stream| stream.reusable_for(now, duration_secs)) {
+            tracing::debug!(%url, "stream cache hit");
+            return Ok(stream);
+        }
+        let stream = self.ytdlp.stream(url).await?;
+        if stream.reusable_for(now, duration_secs) {
+            lock(&self.streams).insert(url.into(), stream.clone());
+        }
+        Ok(stream)
+    }
+
+    async fn youtube_match(&self, track: &TrackMeta) -> Result<Box<str>, SourceError> {
+        if let Some(url) = lock(&self.matches).get(&track.url) {
+            return Ok(url);
+        }
         let candidates = self
             .ytdlp
             .search(&track.title, spotify::MATCH_CANDIDATES)
             .await?;
-        spotify::pick_match(&candidates, track.duration_secs)
-            .cloned()
-            .ok_or(SourceError::NoResults)
+        let url = spotify::pick_match(&candidates, track.duration_secs)
+            .map(|candidate| candidate.url.clone())
+            .ok_or(SourceError::NoResults)?;
+        lock(&self.matches).insert(track.url.clone(), url.clone());
+        Ok(url)
     }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 impl From<reqwest::Error> for SourceError {
@@ -205,5 +251,30 @@ mod tests {
             .unwrap();
 
         assert!(input.is_playable());
+    }
+
+    /// Needs network access and yt-dlp (set `YTDLP_PATH` if it is not on `PATH`).
+    #[tokio::test]
+    #[ignore = "network: runs yt-dlp against YouTube"]
+    async fn reopening_a_track_reuses_its_cached_stream() {
+        let config = Config::from_lookup(|key| {
+            std::env::var(key)
+                .ok()
+                .or_else(|| (key == "DISCORD_TOKEN").then(|| "unused".to_owned()))
+        })
+        .unwrap();
+        let sources = Sources::new(&config).unwrap();
+        let track = sources
+            .resolve(&Query::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap())
+            .await
+            .unwrap()
+            .tracks
+            .remove(0);
+
+        sources.open(&track).await.unwrap();
+        let started = std::time::Instant::now();
+        sources.open(&track).await.unwrap();
+
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
     }
 }

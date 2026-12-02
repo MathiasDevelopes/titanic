@@ -191,13 +191,13 @@ impl GuildPlayer {
                         break;
                     }
                 }
-                Some(event) = events.recv() => self.on_event(event),
+                Some(event) = events.recv() => self.on_event(event, &deps.sources),
             }
         }
         self.shut_down(&deps).await;
     }
 
-    fn on_event(&self, event: PlayerEvent) {
+    fn on_event(&self, event: PlayerEvent, sources: &Sources) {
         let PlayerEvent::Ended { entry, how } = event else {
             return;
         };
@@ -205,7 +205,14 @@ impl GuildPlayer {
         if playing.as_ref().is_some_and(|p| p.entry == entry) {
             *playing = None;
             drop(playing);
-            lock(&self.queue).finish(entry, how);
+            let mut queue = lock(&self.queue);
+            if how == Finish::Failed
+                && let Some(current) = queue.current().filter(|current| current.id == entry)
+            {
+                // why: the cached stream may be what broke, so the next play starts fresh
+                sources.forget(&current.track);
+            }
+            queue.finish(entry, how);
         }
     }
 
@@ -245,6 +252,7 @@ impl GuildPlayer {
             if started {
                 return;
             }
+            deps.sources.forget(&track);
             lock(&self.queue).finish(id, Finish::Failed);
         }
     }

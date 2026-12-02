@@ -1,7 +1,14 @@
-use std::{ffi::OsStr, num::NonZeroUsize, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    ffi::OsStr,
+    num::{NonZeroU32, NonZeroUsize},
+    path::PathBuf,
+    process::Stdio,
+    time::Duration,
+};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::{process::Command, sync::Semaphore};
+use url::Url;
 
 use super::{Origin, Resolved, SourceError, TrackMeta};
 use crate::config::Config;
@@ -13,12 +20,16 @@ const TRACK_LINE: &str = "%(id)s\t%(duration)s\t%(title)s";
 const PLAYLIST_TAG: &str = "PLAYLIST\t";
 const PLAYLIST_LINE: &str = "playlist:PLAYLIST\t%(title)s";
 const MISSING: &str = "NA";
+// why: headroom for pauses and reconnects within one play of a reused stream URL
+const REUSE_MARGIN_SECS: u64 = 15 * 60;
 
+#[derive(Debug, Clone)]
 pub(super) struct StreamInfo {
     pub(super) url: String,
     pub(super) headers: HeaderMap,
     pub(super) content_length: Option<u64>,
     available_at: Option<u64>,
+    expires_at: Option<u64>,
 }
 
 impl StreamInfo {
@@ -27,6 +38,19 @@ impl StreamInfo {
     pub(super) fn wait_before_fetch(&self, now_unix_secs: u64) -> Option<Duration> {
         let wait = self.available_at?.checked_sub(now_unix_secs)?;
         (wait > 0).then(|| Duration::from_secs(wait))
+    }
+
+    /// Whether the URL stays valid for a whole play of a track lasting `duration_secs`.
+    // why: unknown lengths (live streams) are never reused, since they could outlast the URL
+    pub(super) fn reusable_for(
+        &self,
+        now_unix_secs: u64,
+        duration_secs: Option<NonZeroU32>,
+    ) -> bool {
+        let (Some(expires_at), Some(duration)) = (self.expires_at, duration_secs) else {
+            return false;
+        };
+        expires_at.saturating_sub(now_unix_secs) > u64::from(duration.get()) + REUSE_MARGIN_SECS
     }
 }
 
@@ -179,7 +203,7 @@ fn is_video_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn parse_duration(raw: &str) -> Option<std::num::NonZeroU32> {
+fn parse_duration(raw: &str) -> Option<NonZeroU32> {
     let seconds = raw
         .parse::<f64>()
         .ok()
@@ -189,7 +213,7 @@ fn parse_duration(raw: &str) -> Option<std::num::NonZeroU32> {
         clippy::cast_sign_loss,
         reason = "checked non-negative; saturates"
     )]
-    std::num::NonZeroU32::new(seconds.round() as u32)
+    NonZeroU32::new(seconds.round() as u32)
 }
 
 fn parse_stream_output(stdout: &str) -> Result<StreamInfo, SourceError> {
@@ -212,7 +236,19 @@ fn parse_stream_output(stdout: &str) -> Result<StreamInfo, SourceError> {
         headers,
         content_length,
         available_at,
+        expires_at: url_expiry(url),
     })
+}
+
+/// `YouTube` stream URLs carry their expiry as a unix timestamp in `expire=`.
+fn url_expiry(url: &str) -> Option<u64> {
+    Url::parse(url)
+        .ok()?
+        .query_pairs()
+        .find(|(key, _)| key == "expire")?
+        .1
+        .parse()
+        .ok()
 }
 
 fn parse_headers(json: &str) -> HeaderMap {
@@ -247,10 +283,7 @@ mod tests {
         let track = parse_track_line("dQw4w9WgXcQ\t212.0\tNever\tGonna").unwrap();
         assert_eq!(&*track.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
         assert_eq!(&*track.title, "Never\tGonna");
-        assert_eq!(
-            track.duration_secs.map(std::num::NonZeroU32::get),
-            Some(212)
-        );
+        assert_eq!(track.duration_secs.map(NonZeroU32::get), Some(212));
     }
 
     #[test]
@@ -307,6 +340,22 @@ mod tests {
         assert_eq!(info.wait_before_fetch(996), Some(Duration::from_secs(4)));
         assert_eq!(info.wait_before_fetch(1000), None);
         assert_eq!(info.wait_before_fetch(1005), None);
+    }
+
+    #[test]
+    fn stream_url_is_reused_only_while_it_outlives_the_track() {
+        let out = "https://rr1.googlevideo.com/videoplayback?expire=10000&ip=1\nNA\nNA\n{}";
+        let info = parse_stream_output(out).unwrap();
+        let three_minutes = NonZeroU32::new(180);
+        assert!(info.reusable_for(10_000 - 180 - REUSE_MARGIN_SECS - 1, three_minutes));
+        assert!(!info.reusable_for(10_000 - 180 - REUSE_MARGIN_SECS, three_minutes));
+        assert!(!info.reusable_for(0, None));
+    }
+
+    #[test]
+    fn stream_url_without_expiry_is_never_reused() {
+        let info = parse_stream_output("https://x/videoplayback\nNA\nNA\n{}").unwrap();
+        assert!(!info.reusable_for(0, NonZeroU32::new(1)));
     }
 
     #[test]

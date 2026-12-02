@@ -12,6 +12,8 @@ pub(crate) struct Config {
     pub(crate) max_playlist_import: NonZeroUsize,
     pub(crate) http_timeout: Duration,
     pub(crate) max_page_bytes: NonZeroUsize,
+    pub(crate) stream_cache_size: NonZeroUsize,
+    pub(crate) match_cache_size: NonZeroUsize,
 }
 
 // why: hand-written so the token can never end up in a log line
@@ -28,6 +30,8 @@ impl fmt::Debug for Config {
             .field("max_playlist_import", &self.max_playlist_import)
             .field("http_timeout", &self.http_timeout)
             .field("max_page_bytes", &self.max_page_bytes)
+            .field("stream_cache_size", &self.stream_cache_size)
+            .field("match_cache_size", &self.match_cache_size)
             .finish()
     }
 }
@@ -71,6 +75,8 @@ impl Config {
             max_playlist_import: parsed("MAX_PLAYLIST_IMPORT", 200)?,
             http_timeout: seconds("HTTP_TIMEOUT_SECS", 10)?,
             max_page_bytes: parsed("MAX_PAGE_BYTES", 1024 * 1024)?,
+            stream_cache_size: parsed("STREAM_CACHE_SIZE", 64)?,
+            match_cache_size: parsed("MATCH_CACHE_SIZE", 1024)?,
         })
     }
 }
