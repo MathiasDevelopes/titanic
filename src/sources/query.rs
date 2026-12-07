@@ -16,6 +16,8 @@ const SPOTIFY_HOST: &str = "open.spotify.com";
 pub(crate) enum Query {
     YouTube(Url),
     Spotify(SpotifyLink),
+    /// Any other http(s) URL, played as a raw audio stream (e.g. internet radio).
+    Direct(Url),
     Search(Box<str>),
 }
 
@@ -33,7 +35,7 @@ impl Query {
             "http" | "https" if YOUTUBE_HOSTS.contains(&host) => Ok(Self::YouTube(url)),
             "http" | "https" if host == SPOTIFY_HOST => spotify(&url),
             "spotify" => spotify(&url),
-            "http" | "https" => Err(SourceError::UnsupportedUrl),
+            "http" | "https" => Ok(Self::Direct(url)),
             _ => Ok(Self::Search(input.into())),
         }
     }
@@ -81,16 +83,17 @@ mod tests {
     }
 
     #[test]
-    fn other_hosts_are_rejected() {
+    fn other_http_urls_play_directly() {
         for url in [
-            "https://example.com/a.mp3",
+            "https://lyd.nrk.no/icecast/mp3/high/s0w7hwn47m/p1",
             "http://youtube.com.evil.io/watch",
         ] {
-            assert!(
-                matches!(Query::parse(url), Err(SourceError::UnsupportedUrl)),
-                "{url}"
-            );
+            assert!(matches!(Query::parse(url), Ok(Query::Direct(_))), "{url}");
         }
+    }
+
+    #[test]
+    fn non_http_schemes_are_searched() {
         assert!(matches!(
             Query::parse("file:///etc/passwd"),
             Ok(Query::Search(_))

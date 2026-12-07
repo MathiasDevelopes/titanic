@@ -19,8 +19,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 songbird = { version = "0.6.1", default-features = false, features = ["driver", "gateway", "twilight", "rustls", "tws"] }
-# why: songbird enables no container formats; YouTube audio is Opus in WebM (Matroska)
-symphonia = { version = "0.5", default-features = false, features = ["mkv"] }
+# why: songbird enables no container formats; YouTube audio is Opus in WebM (Matroska),
+# internet radio is almost always MP3 or ADTS AAC
+symphonia = { version = "0.5", default-features = false, features = ["mkv", "mp3", "aac"] }
 thiserror = { version = "2", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "signal", "sync", "time", "process"] }
 tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
@@ -39,7 +40,7 @@ url = { version = "2", default-features = false, features = ["std"] }
 twilight-validate = { version = "0.17", default-features = false }
 
 [package.metadata.cargo-machete]
-# why: only enabled for its `mkv` feature, which songbird's decoder picks up
+# why: only enabled for its format/codec features, which songbird's decoder picks up
 ignored = ["symphonia"]
 
 [lints.rust]

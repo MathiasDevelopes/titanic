@@ -48,6 +48,8 @@ pub(crate) enum Origin {
     YouTube,
     /// `url` is a Spotify page; `title` ("artists - title") is searched on `YouTube`.
     Spotify,
+    /// `url` is a raw audio stream (e.g. internet radio), fetched as-is.
+    Direct,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -103,6 +105,11 @@ impl Sources {
         match query {
             Query::YouTube(url) => self.ytdlp.resolve(url.as_str()).await,
             Query::Spotify(link) => self.spotify.resolve(link).await,
+            Query::Direct(url) => Ok(Resolved {
+                collection: None,
+                tracks: vec![direct_track(url)],
+                limited: false,
+            }),
             Query::Search(terms) => Ok(Resolved {
                 collection: None,
                 tracks: self.ytdlp.search(terms, 1).await?,
@@ -114,6 +121,9 @@ impl Sources {
     pub(crate) async fn open(&self, track: &TrackMeta) -> Result<Input, SourceError> {
         let matched;
         let url = match track.origin {
+            Origin::Direct => {
+                return Ok(HttpRequest::new(self.http.clone(), track.url.to_string()).into());
+            }
             Origin::YouTube => &track.url,
             Origin::Spotify => {
                 matched = self.youtube_match(track).await?;
@@ -139,6 +149,7 @@ impl Sources {
         let youtube = match track.origin {
             Origin::YouTube => Some(track.url.clone()),
             Origin::Spotify => lock(&self.matches).remove(&track.url),
+            Origin::Direct => None,
         };
         if let Some(url) = youtube {
             lock(&self.streams).remove(&url);
@@ -176,6 +187,16 @@ impl Sources {
             .ok_or(SourceError::NoResults)?;
         lock(&self.matches).insert(track.url.clone(), url.clone());
         Ok(url)
+    }
+}
+
+// why: no request at `/play` time; a bad URL fails when it plays, like an expired stream
+fn direct_track(url: &url::Url) -> TrackMeta {
+    TrackMeta {
+        url: url.as_str().into(),
+        title: url.as_str().into(),
+        duration_secs: None,
+        origin: Origin::Direct,
     }
 }
 
@@ -244,6 +265,24 @@ mod tests {
         let track = Query::parse("spotify:track:4PTG3Z6ehGkBFwjybzWkR8").unwrap();
         let tracks = sources.resolve(&track).await.unwrap().tracks;
         assert_eq!(&*tracks[0].title, "Rick Astley - Never Gonna Give You Up");
+        let input = sources.open(&tracks[0]).await.unwrap();
+        let input = input
+            .make_playable_async(get_codec_registry(), get_probe())
+            .await
+            .unwrap();
+
+        assert!(input.is_playable());
+    }
+
+    #[tokio::test]
+    #[ignore = "network: streams NRK P1 internet radio"]
+    async fn radio_urls_play_as_raw_streams() {
+        let config =
+            Config::from_lookup(|key| (key == "DISCORD_TOKEN").then(|| "unused".to_owned()))
+                .unwrap();
+        let sources = Sources::new(&config).unwrap();
+        let radio = Query::parse("https://lyd.nrk.no/icecast/mp3/high/s0w7hwn47m/p1").unwrap();
+        let tracks = sources.resolve(&radio).await.unwrap().tracks;
         let input = sources.open(&tracks[0]).await.unwrap();
         let input = input
             .make_playable_async(get_codec_registry(), get_probe())

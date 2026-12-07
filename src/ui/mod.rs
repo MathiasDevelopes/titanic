@@ -16,7 +16,7 @@ pub(crate) mod text {
     pub(crate) const GUILD_ONLY: &str = "This command only works in a server.";
     pub(crate) const EMPTY_QUERY: &str = "Tell me what to play.";
     pub(crate) const UNSUPPORTED_URL: &str =
-        "Only YouTube and Spotify track, album, and playlist links are supported.";
+        "Only Spotify track, album, and playlist links are supported.";
     pub(crate) const NO_RESULTS: &str = "I couldn't find anything for that.";
     pub(crate) const SOURCE_TIMEOUT: &str = "Looking that up took too long. Try again.";
     pub(crate) const SOURCE_FAILED: &str = "I couldn't load that track.";
