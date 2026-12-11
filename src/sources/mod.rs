@@ -1,6 +1,8 @@
 //! Turns user queries into queue metadata and, right before playback, into a playable stream.
 
 mod cache;
+mod direct;
+mod net_guard;
 mod query;
 mod spotify;
 mod ytdlp;
@@ -9,7 +11,7 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     num::NonZeroU32,
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use reqwest::Client;
@@ -71,6 +73,10 @@ pub(crate) enum SourceError {
         status: std::process::ExitStatus,
         stderr: Box<str>,
     },
+    #[error("url points at a non-public address")]
+    PrivateHost,
+    #[error("url does not serve audio")]
+    NotAudio,
     #[error("unexpected source output: {0}")]
     Malformed(&'static str),
 }
@@ -80,6 +86,7 @@ pub(crate) struct Sources {
     ytdlp: YtDlp,
     spotify: Spotify,
     http: Client,
+    http_timeout: Duration,
     /// `YouTube` video URL → its extracted stream, shared by every guild.
     streams: Mutex<Lru<StreamInfo>>,
     /// Spotify track URL → the `YouTube` video it was matched to.
@@ -89,13 +96,14 @@ pub(crate) struct Sources {
 impl Sources {
     pub(crate) fn new(config: &Config) -> Result<Self, SourceError> {
         // why: must match yt-dlp's `--force-ipv4`, or YouTube rejects the stream URL with 403
-        let http = Client::builder()
-            .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-            .build()?;
+        let http =
+            net_guard::guarded(Client::builder().local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)))
+                .build()?;
         Ok(Self {
             ytdlp: YtDlp::new(config),
             spotify: Spotify::new(http.clone(), config),
             http,
+            http_timeout: config.http_timeout,
             streams: Mutex::new(Lru::new(config.stream_cache_size)),
             matches: Mutex::new(Lru::new(config.match_cache_size)),
         })
@@ -107,7 +115,7 @@ impl Sources {
             Query::Spotify(link) => self.spotify.resolve(link).await,
             Query::Direct(url) => Ok(Resolved {
                 collection: None,
-                tracks: vec![direct_track(url)],
+                tracks: vec![direct::probe(&self.http, url, self.http_timeout).await?],
                 limited: false,
             }),
             Query::Search(terms) => Ok(Resolved {
@@ -187,16 +195,6 @@ impl Sources {
             .ok_or(SourceError::NoResults)?;
         lock(&self.matches).insert(track.url.clone(), url.clone());
         Ok(url)
-    }
-}
-
-// why: no request at `/play` time; a bad URL fails when it plays, like an expired stream
-fn direct_track(url: &url::Url) -> TrackMeta {
-    TrackMeta {
-        url: url.as_str().into(),
-        title: url.as_str().into(),
-        duration_secs: None,
-        origin: Origin::Direct,
     }
 }
 
@@ -283,6 +281,7 @@ mod tests {
         let sources = Sources::new(&config).unwrap();
         let radio = Query::parse("https://lyd.nrk.no/icecast/mp3/high/s0w7hwn47m/p1").unwrap();
         let tracks = sources.resolve(&radio).await.unwrap().tracks;
+        assert!(tracks[0].title.starts_with("NRK P1"), "{}", tracks[0].title);
         let input = sources.open(&tracks[0]).await.unwrap();
         let input = input
             .make_playable_async(get_codec_registry(), get_probe())
@@ -290,6 +289,29 @@ mod tests {
             .unwrap();
 
         assert!(input.is_playable());
+    }
+
+    #[tokio::test]
+    #[ignore = "network: fetches example.com and resolves localhost"]
+    async fn non_audio_and_local_urls_are_refused() {
+        let config =
+            Config::from_lookup(|key| (key == "DISCORD_TOKEN").then(|| "unused".to_owned()))
+                .unwrap();
+        let sources = Sources::new(&config).unwrap();
+        let resolve = async |url: &str| sources.resolve(&Query::parse(url).unwrap()).await;
+
+        assert!(matches!(
+            resolve("https://example.com/").await,
+            Err(SourceError::NotAudio)
+        ));
+        assert!(matches!(
+            resolve("http://127.0.0.1/stream.mp3").await,
+            Err(SourceError::PrivateHost)
+        ));
+        assert!(matches!(
+            resolve("http://localhost/stream.mp3").await,
+            Err(SourceError::Http(_))
+        ));
     }
 
     /// Needs network access and yt-dlp (set `YTDLP_PATH` if it is not on `PATH`).
@@ -314,6 +336,6 @@ mod tests {
         let started = std::time::Instant::now();
         sources.open(&track).await.unwrap();
 
-        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 }

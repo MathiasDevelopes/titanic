@@ -70,6 +70,8 @@ impl BotError {
                 SourceError::UnsupportedUrl => text::UNSUPPORTED_URL,
                 SourceError::NoResults => text::NO_RESULTS,
                 SourceError::Timeout => text::SOURCE_TIMEOUT,
+                SourceError::PrivateHost => text::PRIVATE_HOST,
+                SourceError::NotAudio => text::NOT_AUDIO,
                 SourceError::Spawn(_)
                 | SourceError::Http(_)
                 | SourceError::Failed { .. }
@@ -89,7 +91,11 @@ impl BotError {
             self,
             Self::User(_)
                 | Self::Source(
-                    SourceError::EmptyQuery | SourceError::UnsupportedUrl | SourceError::NoResults
+                    SourceError::EmptyQuery
+                        | SourceError::UnsupportedUrl
+                        | SourceError::NoResults
+                        | SourceError::PrivateHost
+                        | SourceError::NotAudio
                 )
         )
     }
