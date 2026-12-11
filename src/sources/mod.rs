@@ -1,5 +1,6 @@
 //! Turns user queries into queue metadata and, right before playback, into a playable stream.
 
+mod adts;
 mod cache;
 mod direct;
 mod icy;
@@ -239,6 +240,7 @@ impl From<reqwest::Error> for SourceError {
 
 #[cfg(test)]
 mod tests {
+    use songbird::input::LiveInput;
     use songbird::input::codecs::{get_codec_registry, get_probe};
 
     use super::*;
@@ -324,6 +326,37 @@ mod tests {
         };
         let song = tokio::time::timeout(Duration::from_secs(10), song).await;
         assert!(song.is_ok_and(|song| !song.is_empty()));
+    }
+
+    #[tokio::test]
+    #[ignore = "network: streams Sky Radio JA, AAC with MPEG-2 ADTS headers"]
+    async fn aac_radio_with_mpeg2_headers_decodes() {
+        let config =
+            Config::from_lookup(|key| (key == "DISCORD_TOKEN").then(|| "unused".to_owned()))
+                .unwrap();
+        let sources = Sources::new(&config).unwrap();
+        let radio = Query::parse("https://streamz.anytek.co.uk/proxy/skyradioja/stream").unwrap();
+        let track = sources.resolve(&radio).await.unwrap().tracks.remove(0);
+        let input = sources
+            .open(&track)
+            .await
+            .unwrap()
+            .input
+            .make_playable_async(get_codec_registry(), get_probe())
+            .await
+            .unwrap();
+        let Input::Live(LiveInput::Parsed(mut parsed), _) = input else {
+            unreachable!("make_playable parses live input");
+        };
+
+        let decoded = tokio::task::spawn_blocking(move || {
+            (0..200).all(|_| {
+                let packet = parsed.format.next_packet().unwrap();
+                parsed.decoder.decode(&packet).is_ok()
+            })
+        });
+
+        assert!(decoded.await.unwrap());
     }
 
     #[tokio::test]

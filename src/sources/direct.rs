@@ -22,7 +22,7 @@ use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 use tokio_util::io::StreamReader;
 use url::Url;
 
-use super::{Origin, SourceError, TrackMeta, icy, net_guard};
+use super::{Origin, SourceError, TrackMeta, adts, icy, net_guard};
 use crate::sync::lock;
 
 // why: what songbird's own HttpRequest buffers between the network and the decoder
@@ -32,10 +32,11 @@ const ADAPTER_BUFFER: usize = 64 * 1024;
 const PLAYABLE_TYPES: &[&str] = &[
     "audio/mpeg",
     "audio/mp3",
-    "audio/aac",
-    "audio/aacp",
-    "audio/x-aac",
+    AAC_TYPES[0],
+    AAC_TYPES[1],
+    AAC_TYPES[2],
 ];
+const AAC_TYPES: [&str; 3] = ["audio/aac", "audio/aacp", "audio/x-aac"];
 
 /// Checks that `url` serves audio and names the track, reading only the response headers.
 pub(super) async fn probe(
@@ -69,13 +70,22 @@ pub(super) async fn probe(
 }
 
 fn is_playable(content_type: &str) -> bool {
+    is_any_of(content_type, PLAYABLE_TYPES)
+}
+
+fn is_aac(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|content_type| is_any_of(content_type, &AAC_TYPES))
+}
+
+fn is_any_of(content_type: &str, kinds: &[&str]) -> bool {
     let essence = content_type
         .split_once(';')
         .map_or(content_type, |(essence, _)| essence)
         .trim();
-    PLAYABLE_TYPES
-        .iter()
-        .any(|kind| essence.eq_ignore_ascii_case(kind))
+    kinds.iter().any(|kind| essence.eq_ignore_ascii_case(kind))
 }
 
 fn header_text(headers: &HeaderMap, name: &str) -> Option<Box<str>> {
@@ -130,9 +140,11 @@ impl Compose for StationRequest {
             .get(icy::METADATA_INTERVAL)
             .and_then(|value| value.to_str().ok()?.trim().parse().ok())
             .map(icy::Demuxer::new);
+        let framer = is_aac(headers).then(adts::Framer::default);
         let stream = StationStream {
             audio: StreamReader::new(response.bytes_stream().map_err(io::Error::other)),
             demuxer,
+            framer,
             station: Arc::clone(&self.station),
         };
         Ok(AudioStream {
@@ -149,6 +161,7 @@ impl Compose for StationRequest {
 struct StationStream<R> {
     audio: R,
     demuxer: Option<icy::Demuxer>,
+    framer: Option<adts::Framer>,
     station: Arc<StationInfo>,
 }
 
@@ -161,19 +174,32 @@ impl<R: AsyncRead + Unpin> AsyncRead for StationStream<R> {
         let Self {
             audio,
             demuxer,
+            framer,
             station,
         } = self.get_mut();
-        let Some(demuxer) = demuxer else {
-            return Pin::new(audio).poll_read(cx, buf);
-        };
         loop {
             let start = buf.filled().len();
+            if let Some(framer) = framer {
+                let pulled = framer.pull(buf.initialize_unfilled());
+                if pulled > 0 {
+                    buf.advance(pulled);
+                    return Poll::Ready(Ok(()));
+                }
+            }
             ready!(Pin::new(&mut *audio).poll_read(cx, buf))?;
             if buf.filled().len() == start {
                 return Poll::Ready(Ok(()));
             }
             let read = &mut buf.filled_mut()[start..];
-            let kept = demuxer.strip(read, |song| lock(&station.0).song = song);
+            let kept = match demuxer {
+                Some(demuxer) => demuxer.strip(read, |song| lock(&station.0).song = song),
+                None => read.len(),
+            };
+            if let Some(framer) = framer {
+                framer.push(&read[..kept]);
+                buf.set_filled(start);
+                continue;
+            }
             buf.set_filled(start + kept);
             // why: a read that held only metadata must not look like the end of the stream
             if kept > 0 {
