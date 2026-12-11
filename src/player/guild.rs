@@ -8,7 +8,6 @@ use std::{
 use dashmap::DashMap;
 use songbird::{
     Event, EventContext, EventHandler, Songbird, TrackEvent,
-    input::Input,
     tracks::{PlayMode, TrackHandle},
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -22,7 +21,7 @@ use super::{
 };
 use crate::{
     error::UserError,
-    sources::{Resolved, SourceError, Sources, TrackMeta},
+    sources::{Opened, Resolved, SourceError, Sources, Station, StationInfo, TrackMeta},
     sync::lock,
 };
 
@@ -49,6 +48,7 @@ pub(crate) struct GuildPlayer {
 struct Playing {
     entry: EntryId,
     handle: TrackHandle,
+    station: Option<Arc<StationInfo>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -153,6 +153,15 @@ impl GuildPlayer {
             .map(|playing| playing.handle.clone())
     }
 
+    /// What the playing radio station last reported; `None` when the track is not radio.
+    pub(crate) fn station(&self) -> Option<Station> {
+        lock(&self.playing)
+            .as_ref()?
+            .station
+            .as_ref()
+            .map(|station| station.get())
+    }
+
     /// Ends the player task, which leaves voice and drops all guild state.
     pub(crate) fn stop(&self) {
         self.cancel.cancel();
@@ -235,15 +244,15 @@ impl GuildPlayer {
             }
             let Some((id, track)) = wanted else { return };
 
-            let input = match preload.take_if(|preload| preload.entry == id) {
-                Some(ready) => ready.into_input(&deps.sources, &track).await,
+            let opened = match preload.take_if(|preload| preload.entry == id) {
+                Some(ready) => ready.into_opened(&deps.sources, &track).await,
                 None => deps.sources.open(&track).await,
             };
             if lock(&self.queue).current().map(|entry| entry.id) != Some(id) {
                 continue;
             }
-            let started = match input {
-                Ok(input) => self.start(deps, id, &track, input).await,
+            let started = match opened {
+                Ok(opened) => self.start(deps, id, &track, opened).await,
                 Err(error) => {
                     warn!(guild_id = %self.guild_id, url = %track.url, %error, "skipping unplayable track");
                     false
@@ -262,10 +271,10 @@ impl GuildPlayer {
         deps: &PlayerDeps,
         entry: EntryId,
         track: &TrackMeta,
-        input: Input,
+        opened: Opened,
     ) -> bool {
         let call = deps.songbird.get_or_insert(self.guild_id);
-        let handle = call.lock().await.play_only_input(input);
+        let handle = call.lock().await.play_only_input(opened.input);
         let _ = handle.set_volume(self.volume().gain());
         let url: Arc<str> = track.url.as_ref().into();
         let watched = [TrackEvent::End, TrackEvent::Error]
@@ -282,7 +291,11 @@ impl GuildPlayer {
             });
         if watched {
             debug!(guild_id = %self.guild_id, %url, "track started");
-            *lock(&self.playing) = Some(Playing { entry, handle });
+            *lock(&self.playing) = Some(Playing {
+                entry,
+                handle,
+                station: opened.station,
+            });
         }
         watched
     }
@@ -330,7 +343,7 @@ impl GuildPlayer {
 struct Preload {
     entry: EntryId,
     started: Instant,
-    task: JoinHandle<Result<Input, SourceError>>,
+    task: JoinHandle<Result<Opened, SourceError>>,
 }
 
 impl Preload {
@@ -344,15 +357,15 @@ impl Preload {
     }
 
     /// The preloaded stream, or a freshly opened one if preloading failed or went stale.
-    async fn into_input(
+    async fn into_opened(
         mut self,
         sources: &Sources,
         track: &TrackMeta,
-    ) -> Result<Input, SourceError> {
+    ) -> Result<Opened, SourceError> {
         if self.started.elapsed() < PRELOAD_MAX_AGE
-            && let Ok(Ok(input)) = (&mut self.task).await
+            && let Ok(Ok(opened)) = (&mut self.task).await
         {
-            return Ok(input);
+            return Ok(opened);
         }
         sources.open(track).await
     }

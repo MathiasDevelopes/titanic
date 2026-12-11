@@ -1,12 +1,23 @@
 //! Converts player and source data into the view types `ui` renders.
 
-use crate::{player::LoopMode, sources::TrackMeta, ui};
+use crate::{
+    player::LoopMode,
+    sources::{Station, TrackMeta},
+    ui,
+};
 
 pub(super) fn track(meta: &TrackMeta) -> ui::TrackView<'_> {
     ui::TrackView {
         title: &meta.title,
         url: &meta.url,
         duration_secs: meta.duration_secs,
+    }
+}
+
+pub(super) fn station(station: &Station) -> ui::StationView<'_> {
+    ui::StationView {
+        song: station.song.as_deref(),
+        description: station.description.as_deref(),
     }
 }
 

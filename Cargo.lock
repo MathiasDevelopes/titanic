@@ -3576,6 +3576,7 @@ dependencies = [
  "async-trait",
  "dashmap",
  "dotenvy",
+ "futures-util",
  "rand 0.9.5",
  "reqwest",
  "serde",

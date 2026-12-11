@@ -12,9 +12,12 @@ anyhow = { version = "1", default-features = false, features = ["std"] }
 async-trait = { version = "0.1", default-features = false }
 dashmap = { version = "6", default-features = false }
 dotenvy = { version = "0.15", default-features = false }
+# why: `map_err` on reqwest's byte stream for radio; already in the tree via songbird
+futures-util = { version = "0.3", default-features = false }
 # why: /shuffle; already in the tree via songbird
 rand = { version = "0.9", default-features = false, features = ["std", "thread_rng"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+# why: `stream` reads radio as it arrives; already enabled in the tree by songbird
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
 # why: typed, field-skipping parse of Spotify embed data; already in the tree via songbird
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
@@ -24,7 +27,7 @@ songbird = { version = "0.6.1", default-features = false, features = ["driver", 
 symphonia = { version = "0.5", default-features = false, features = ["mkv", "mp3", "aac"] }
 thiserror = { version = "2", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "signal", "sync", "time", "process", "net"] }
-tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+tokio-util = { version = "0.7", default-features = false, features = ["rt", "io"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "ansi"] }
 twilight-cache-inmemory = { version = "0.17", default-features = false }
