@@ -2,6 +2,7 @@
 
 mod cache;
 mod direct;
+mod icy;
 mod net_guard;
 mod query;
 mod spotify;
@@ -10,7 +11,7 @@ mod ytdlp;
 use std::{
     net::{IpAddr, Ipv4Addr},
     num::NonZeroU32,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -20,6 +21,8 @@ use songbird::input::{HttpRequest, Input};
 use crate::{config::Config, sync::lock};
 
 use cache::Lru;
+use direct::StationRequest;
+pub(crate) use direct::{Station, StationInfo};
 pub(crate) use query::Query;
 use spotify::Spotify;
 use ytdlp::{StreamInfo, YtDlp};
@@ -31,6 +34,12 @@ pub(crate) struct TrackMeta {
     pub(crate) title: Box<str>,
     pub(crate) duration_secs: Option<NonZeroU32>,
     pub(crate) origin: Origin,
+}
+
+/// A stream ready for songbird, with what the station reports while it plays, if it is radio.
+pub(crate) struct Opened {
+    pub(crate) input: Input,
+    pub(crate) station: Option<Arc<StationInfo>>,
 }
 
 /// Everything one `/play` query resolved to.
@@ -126,12 +135,10 @@ impl Sources {
         }
     }
 
-    pub(crate) async fn open(&self, track: &TrackMeta) -> Result<Input, SourceError> {
+    pub(crate) async fn open(&self, track: &TrackMeta) -> Result<Opened, SourceError> {
         let matched;
         let url = match track.origin {
-            Origin::Direct => {
-                return Ok(HttpRequest::new(self.http.clone(), track.url.to_string()).into());
-            }
+            Origin::Direct => return Ok(self.open_station(track)),
             Origin::YouTube => &track.url,
             Origin::Spotify => {
                 matched = self.youtube_match(track).await?;
@@ -143,13 +150,29 @@ impl Sources {
             tracing::debug!(%url, ?wait, "waiting for YouTube to release the stream");
             tokio::time::sleep(wait).await;
         }
-        Ok(HttpRequest {
+        let input = HttpRequest {
             client: self.http.clone(),
             request: stream.url,
             headers: stream.headers,
             content_length: stream.content_length,
+        };
+        Ok(Opened {
+            input: input.into(),
+            station: None,
+        })
+    }
+
+    fn open_station(&self, track: &TrackMeta) -> Opened {
+        let station = Arc::new(StationInfo::default());
+        let request = StationRequest {
+            http: self.http.clone(),
+            url: track.url.clone(),
+            station: Arc::clone(&station),
+        };
+        Opened {
+            input: Input::Lazy(Box::new(request)),
+            station: Some(station),
         }
-        .into())
     }
 
     /// Drops what is cached for `track`, e.g. after its stream failed to play.
@@ -237,7 +260,7 @@ mod tests {
             .await
             .unwrap()
             .tracks;
-        let input = sources.open(&tracks[0]).await.unwrap();
+        let input = sources.open(&tracks[0]).await.unwrap().input;
         let input = input
             .make_playable_async(get_codec_registry(), get_probe())
             .await
@@ -263,7 +286,7 @@ mod tests {
         let track = Query::parse("spotify:track:4PTG3Z6ehGkBFwjybzWkR8").unwrap();
         let tracks = sources.resolve(&track).await.unwrap().tracks;
         assert_eq!(&*tracks[0].title, "Rick Astley - Never Gonna Give You Up");
-        let input = sources.open(&tracks[0]).await.unwrap();
+        let input = sources.open(&tracks[0]).await.unwrap().input;
         let input = input
             .make_playable_async(get_codec_registry(), get_probe())
             .await
@@ -282,13 +305,25 @@ mod tests {
         let radio = Query::parse("https://lyd.nrk.no/icecast/mp3/high/s0w7hwn47m/p1").unwrap();
         let tracks = sources.resolve(&radio).await.unwrap().tracks;
         assert!(tracks[0].title.starts_with("NRK P1"), "{}", tracks[0].title);
-        let input = sources.open(&tracks[0]).await.unwrap();
-        let input = input
+        let opened = sources.open(&tracks[0]).await.unwrap();
+        let input = opened
+            .input
             .make_playable_async(get_codec_registry(), get_probe())
             .await
             .unwrap();
-
         assert!(input.is_playable());
+
+        let station = opened.station.unwrap();
+        let song = async {
+            loop {
+                if let Some(song) = station.get().song {
+                    return song;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let song = tokio::time::timeout(Duration::from_secs(10), song).await;
+        assert!(song.is_ok_and(|song| !song.is_empty()));
     }
 
     #[tokio::test]

@@ -29,6 +29,7 @@ impl Command for NowPlaying {
         });
         let paused = state.is_some_and(|state| matches!(state.playing, PlayMode::Pause));
         let volume_percent = player.volume().percent();
+        let station = player.station();
 
         player.view(|queue| {
             let current = queue.current().ok_or(UserError::NothingPlaying)?;
@@ -38,6 +39,7 @@ impl Command for NowPlaying {
             });
             Ok(ui::now_playing(&ui::NowPlayingView {
                 track: view::track(&current.track),
+                station: station.as_ref().map(view::station),
                 position_secs,
                 paused,
                 group,

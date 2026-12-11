@@ -90,9 +90,17 @@ pub(crate) struct QueuedView<'a> {
     pub(crate) first_position: Option<usize>,
 }
 
+/// What a radio station reports about itself while it plays.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StationView<'a> {
+    pub(crate) song: Option<&'a str>,
+    pub(crate) description: Option<&'a str>,
+}
+
 #[derive(Debug)]
 pub(crate) struct NowPlayingView<'a> {
     pub(crate) track: TrackView<'a>,
+    pub(crate) station: Option<StationView<'a>>,
     pub(crate) position_secs: u32,
     pub(crate) paused: bool,
     /// Album/playlist title, track number, and album/playlist size.
@@ -243,6 +251,9 @@ pub(crate) fn volume_set(percent: u8) -> Reply {
 pub(crate) fn now_playing(view: &NowPlayingView<'_>) -> Reply {
     let icon = if view.paused { "⏸️" } else { "▶️" };
     let mut text = format!("{icon} {}\n", track_link(&view.track));
+    if let Some(station) = view.station {
+        push_station(&mut text, station);
+    }
     if let Some(total) = view.track.duration_secs {
         let _ = writeln!(
             text,
@@ -321,6 +332,15 @@ pub(crate) fn paginate(total: usize, requested: usize) -> Page {
         number,
         count,
         first_index: (number - 1) * QUEUE_PAGE_SIZE,
+    }
+}
+
+fn push_station(text: &mut String, station: StationView<'_>) {
+    if let Some(song) = station.song {
+        let _ = writeln!(text, "🎵 {}", escape_markdown(song));
+    }
+    if let Some(description) = station.description {
+        let _ = writeln!(text, "-# {}", escape_markdown(description));
     }
 }
 
@@ -435,5 +455,28 @@ mod tests {
     #[test]
     fn titles_cannot_break_link_markdown() {
         assert_eq!(escape_markdown("a]b*c"), "a\\]b\\*c");
+    }
+
+    #[test]
+    fn station_shows_only_what_it_reported() {
+        let mut text = String::new();
+        push_station(
+            &mut text,
+            StationView {
+                song: Some("Artist - *Song*"),
+                description: None,
+            },
+        );
+        assert_eq!(text, "🎵 Artist - \\*Song\\*\n");
+
+        text.clear();
+        push_station(
+            &mut text,
+            StationView {
+                song: None,
+                description: Some("Talk radio"),
+            },
+        );
+        assert_eq!(text, "-# Talk radio\n");
     }
 }
