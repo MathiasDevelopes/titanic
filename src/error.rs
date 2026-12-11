@@ -71,7 +71,7 @@ impl BotError {
                 SourceError::NoResults => text::NO_RESULTS,
                 SourceError::Timeout => text::SOURCE_TIMEOUT,
                 SourceError::PrivateHost => text::PRIVATE_HOST,
-                SourceError::NotAudio => text::NOT_AUDIO,
+                SourceError::UnsupportedStream => text::UNSUPPORTED_STREAM,
                 SourceError::Spawn(_)
                 | SourceError::Http(_)
                 | SourceError::Failed { .. }
@@ -95,7 +95,7 @@ impl BotError {
                         | SourceError::UnsupportedUrl
                         | SourceError::NoResults
                         | SourceError::PrivateHost
-                        | SourceError::NotAudio
+                        | SourceError::UnsupportedStream
                 )
         )
     }

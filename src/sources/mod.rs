@@ -84,8 +84,8 @@ pub(crate) enum SourceError {
     },
     #[error("url points at a non-public address")]
     PrivateHost,
-    #[error("url does not serve audio")]
-    NotAudio,
+    #[error("url does not serve an mp3 or aac stream")]
+    UnsupportedStream,
     #[error("unexpected source output: {0}")]
     Malformed(&'static str),
 }
@@ -327,18 +327,20 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "network: fetches example.com and resolves localhost"]
-    async fn non_audio_and_local_urls_are_refused() {
+    #[ignore = "network: fetches example.com and an Ogg radio stream, resolves localhost"]
+    async fn unplayable_and_local_urls_are_refused() {
         let config =
             Config::from_lookup(|key| (key == "DISCORD_TOKEN").then(|| "unused".to_owned()))
                 .unwrap();
         let sources = Sources::new(&config).unwrap();
         let resolve = async |url: &str| sources.resolve(&Query::parse(url).unwrap()).await;
 
-        assert!(matches!(
-            resolve("https://example.com/").await,
-            Err(SourceError::NotAudio)
-        ));
+        for url in ["https://example.com/", "https://radio.plaza.one/opus"] {
+            assert!(
+                matches!(resolve(url).await, Err(SourceError::UnsupportedStream)),
+                "{url}"
+            );
+        }
         assert!(matches!(
             resolve("http://127.0.0.1/stream.mp3").await,
             Err(SourceError::PrivateHost)

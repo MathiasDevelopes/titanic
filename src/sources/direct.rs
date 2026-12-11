@@ -27,6 +27,15 @@ use crate::sync::lock;
 
 // why: what songbird's own HttpRequest buffers between the network and the decoder
 const ADAPTER_BUFFER: usize = 64 * 1024;
+// why: only what this build decodes (MP3, AAC: ~96% of internet radio). Anything else, such as
+// Ogg, FLAC, or .m3u/.pls playlists, never starts: songbird keeps probing the endless stream
+const PLAYABLE_TYPES: &[&str] = &[
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/aac",
+    "audio/aacp",
+    "audio/x-aac",
+];
 
 /// Checks that `url` serves audio and names the track, reading only the response headers.
 pub(super) async fn probe(
@@ -44,12 +53,12 @@ pub(super) async fn probe(
         .await?
         .error_for_status()?;
     let headers = response.headers();
-    let is_audio = headers
+    let playable = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(is_audio);
-    if !is_audio {
-        return Err(SourceError::NotAudio);
+        .is_some_and(is_playable);
+    if !playable {
+        return Err(SourceError::UnsupportedStream);
     }
     Ok(TrackMeta {
         url: url.as_str().into(),
@@ -59,15 +68,14 @@ pub(super) async fn probe(
     })
 }
 
-fn is_audio(content_type: &str) -> bool {
+fn is_playable(content_type: &str) -> bool {
     let essence = content_type
         .split_once(';')
         .map_or(content_type, |(essence, _)| essence)
         .trim();
-    essence
-        .get(.."audio/".len())
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("audio/"))
-        || essence.eq_ignore_ascii_case("application/ogg")
+    PLAYABLE_TYPES
+        .iter()
+        .any(|kind| essence.eq_ignore_ascii_case(kind))
 }
 
 fn header_text(headers: &HeaderMap, name: &str) -> Option<Box<str>> {
@@ -201,27 +209,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn audio_content_types_are_accepted() {
+    fn mp3_and_aac_streams_are_playable() {
         for kind in [
             "audio/mpeg",
-            "audio/aacp",
             "Audio/MPEG; charset=binary",
-            "application/ogg",
+            "audio/aac",
+            "audio/aacp",
         ] {
-            assert!(is_audio(kind), "{kind}");
+            assert!(is_playable(kind), "{kind}");
         }
     }
 
     #[test]
-    fn other_content_types_are_rejected() {
+    fn ogg_playlists_and_non_audio_are_not_playable() {
         for kind in [
+            "application/ogg",
+            "audio/ogg",
+            "audio/flac",
+            "audio/x-mpegurl",
+            "audio/x-scpls",
             "text/html; charset=utf-8",
-            "application/zip",
-            "image/png",
-            "video/mp4",
             "",
         ] {
-            assert!(!is_audio(kind), "{kind}");
+            assert!(!is_playable(kind), "{kind}");
         }
     }
 }
