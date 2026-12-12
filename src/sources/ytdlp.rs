@@ -20,6 +20,20 @@ const TRACK_LINE: &str = "%(id)s\t%(duration)s\t%(title)s";
 const PLAYLIST_TAG: &str = "PLAYLIST\t";
 const PLAYLIST_LINE: &str = "playlist:PLAYLIST\t%(title)s";
 const MISSING: &str = "NA";
+// why: stream URLs are locked to the requesting IP; the HTTP client is IPv4-only too
+const STREAM_ARGS: &[&str] = &[
+    "--force-ipv4",
+    "--format",
+    AUDIO_FORMAT,
+    "--print",
+    "%(url)s",
+    "--print",
+    "%(filesize)s",
+    "--print",
+    "%(available_at)s",
+    "--print",
+    "%(http_headers)j",
+];
 // why: headroom for pauses and reconnects within one play of a reused stream URL
 const REUSE_MARGIN_SECS: u64 = 15 * 60;
 
@@ -101,25 +115,22 @@ impl YtDlp {
 
     pub(super) async fn stream(&self, url: &str) -> Result<StreamInfo, SourceError> {
         let stdout = self
-            .run(&[
-                // why: stream URLs are locked to the requesting IP; the HTTP client is IPv4-only too
-                "--force-ipv4",
-                "--no-playlist",
-                "--format",
-                AUDIO_FORMAT,
-                "--print",
-                "%(url)s",
-                "--print",
-                "%(filesize)s",
-                "--print",
-                "%(available_at)s",
-                "--print",
-                "%(http_headers)j",
-                "--",
-                url,
-            ])
+            .run(&[STREAM_ARGS, &["--no-playlist", "--", url]].concat())
             .await?;
         parse_stream_output(&stdout)
+    }
+
+    /// The top search result together with its stream, from a single yt-dlp run.
+    // why: one process and one page load instead of a flat search now and an extraction later
+    pub(super) async fn search_playable(
+        &self,
+        terms: &str,
+    ) -> Result<(TrackMeta, StreamInfo), SourceError> {
+        let target = search_target(terms, 1);
+        let stdout = self
+            .run(&[&["--print", TRACK_LINE], STREAM_ARGS, &["--", &target]].concat())
+            .await?;
+        parse_playable_output(&stdout)
     }
 
     async fn run(&self, args: &[&str]) -> Result<String, SourceError> {
@@ -240,6 +251,12 @@ fn parse_stream_output(stdout: &str) -> Result<StreamInfo, SourceError> {
     })
 }
 
+fn parse_playable_output(stdout: &str) -> Result<(TrackMeta, StreamInfo), SourceError> {
+    let (track, stream) = stdout.split_once('\n').ok_or(SourceError::NoResults)?;
+    let track = parse_track_line(track).ok_or(SourceError::NoResults)?;
+    Ok((track, parse_stream_output(stream)?))
+}
+
 /// `YouTube` stream URLs carry their expiry as a unix timestamp in `expire=`.
 fn url_expiry(url: &str) -> Option<u64> {
     Url::parse(url)
@@ -356,6 +373,23 @@ mod tests {
     fn stream_url_without_expiry_is_never_reused() {
         let info = parse_stream_output("https://x/videoplayback\nNA\nNA\n{}").unwrap();
         assert!(!info.reusable_for(0, NonZeroU32::new(1)));
+    }
+
+    #[test]
+    fn playable_search_output_parses_the_track_and_its_stream() {
+        let out = "dQw4w9WgXcQ\t213\tSong\nhttps://rr1.googlevideo.com/x\nNA\nNA\n{}\n";
+        let (track, stream) = parse_playable_output(out).unwrap();
+        assert_eq!(&*track.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(track.duration_secs.map(NonZeroU32::get), Some(213));
+        assert_eq!(stream.url, "https://rr1.googlevideo.com/x");
+    }
+
+    #[test]
+    fn playable_search_without_a_result_finds_nothing() {
+        assert!(matches!(
+            parse_playable_output(""),
+            Err(SourceError::NoResults)
+        ));
     }
 
     #[test]

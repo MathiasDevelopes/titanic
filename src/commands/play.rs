@@ -4,7 +4,7 @@ use super::{Command, CommandCtx, view, voice};
 use crate::{
     error::BotError,
     player::QueuePos,
-    sources::{Query, SourceError},
+    sources::{Query, SourceError, Starts},
     ui::{self, Reply},
 };
 
@@ -33,7 +33,20 @@ impl Command for Play {
         }
 
         let query = Query::parse(&self.query)?;
-        let batch = ctx.app.sources.resolve(&query).await?;
+        let starts = match &player {
+            Some(player) if !player.is_idle() => Starts::Later,
+            _ => Starts::Now,
+        };
+        let resolving = ctx.app.sources.resolve(&query, starts);
+        let batch = match player {
+            Some(_) => resolving.await?,
+            None => {
+                ctx.app
+                    .players
+                    .join_while(ctx.guild_id, channel, resolving)
+                    .await?
+            }
+        };
         // why: copied out before the batch moves into the queue, once per command
         let first = batch
             .tracks
@@ -43,9 +56,6 @@ impl Command for Play {
         let collection = batch.collection.clone();
         let limited = batch.limited;
 
-        if player.is_none() {
-            ctx.app.players.join(ctx.guild_id, channel).await?;
-        }
         let added = ctx.app.players.enqueue(ctx.guild_id, batch)?;
 
         Ok(ui::queued(&ui::QueuedView {

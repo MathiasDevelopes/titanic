@@ -121,6 +121,11 @@ impl GuildPlayer {
         self.update(|queue| queue.set_loop_mode(mode));
     }
 
+    /// Nothing is playing or queued.
+    pub(crate) fn is_idle(&self) -> bool {
+        lock(&self.queue).is_empty()
+    }
+
     /// Reads the queue, e.g. to render it. Keep `read` short: the queue is locked meanwhile.
     pub(crate) fn view<R>(&self, read: impl FnOnce(&Queue) -> R) -> R {
         read(&lock(&self.queue))
@@ -191,7 +196,7 @@ impl GuildPlayer {
                 () = self.reconcile(&deps, &mut preload) => {}
             }
             self.refresh_preload(&deps, &mut preload);
-            let idle = lock(&self.queue).is_empty();
+            let idle = self.is_idle();
             let mut idle_timer = pin!(tokio::time::sleep(deps.idle_timeout));
             tokio::select! {
                 () = self.cancel.cancelled() => break,
@@ -315,7 +320,7 @@ impl GuildPlayer {
     /// Removes this player from the map only if nothing was queued in the meantime.
     fn try_retire(self: &Arc<Self>, players: &PlayerMap) -> bool {
         let removed = players.remove_if(&self.guild_id, |_, player| {
-            Arc::ptr_eq(player, self) && lock(&player.queue).is_empty()
+            Arc::ptr_eq(player, self) && player.is_idle()
         });
         removed.is_some()
             || !players
