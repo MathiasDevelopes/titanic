@@ -55,16 +55,24 @@ impl PlayerManager {
             .map(|player| Arc::clone(player.value()))
     }
 
-    pub(crate) async fn join(
+    /// Joins `channel_id` while `prepare` runs, so neither waits for the other. Leaves again
+    /// if either fails, unless a player started in the meantime.
+    pub(crate) async fn join_while<T, E>(
         &self,
         guild_id: Id<GuildMarker>,
         channel_id: Id<ChannelMarker>,
-    ) -> Result<(), BotError> {
-        if let Err(error) = self.songbird.join(guild_id, channel_id).await {
+        prepare: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, BotError>
+    where
+        BotError: From<E>,
+    {
+        let (prepared, joined) = tokio::join!(prepare, self.songbird.join(guild_id, channel_id));
+        if (prepared.is_err() || joined.is_err()) && !self.players.contains_key(&guild_id) {
             let _ = self.songbird.remove(guild_id).await;
-            return Err(error.into());
         }
-        Ok(())
+        let prepared = prepared?;
+        joined?;
+        Ok(prepared)
     }
 
     /// Queues tracks, starting a player for the guild if it has none.

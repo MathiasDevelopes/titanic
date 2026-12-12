@@ -33,7 +33,16 @@ impl Command for Play {
         }
 
         let query = Query::parse(&self.query)?;
-        let batch = ctx.app.sources.resolve(&query).await?;
+        let resolving = ctx.app.sources.resolve(&query);
+        let batch = match player {
+            Some(_) => resolving.await?,
+            None => {
+                ctx.app
+                    .players
+                    .join_while(ctx.guild_id, channel, resolving)
+                    .await?
+            }
+        };
         // why: copied out before the batch moves into the queue, once per command
         let first = batch
             .tracks
@@ -43,9 +52,6 @@ impl Command for Play {
         let collection = batch.collection.clone();
         let limited = batch.limited;
 
-        if player.is_none() {
-            ctx.app.players.join(ctx.guild_id, channel).await?;
-        }
         let added = ctx.app.players.enqueue(ctx.guild_id, batch)?;
 
         Ok(ui::queued(&ui::QueuedView {
