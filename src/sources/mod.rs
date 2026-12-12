@@ -53,6 +53,13 @@ pub(crate) struct Resolved {
     pub(crate) limited: bool,
 }
 
+/// Whether a query's first track plays right away, which makes fetching its stream early pay off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Starts {
+    Now,
+    Later,
+}
+
 /// Where a track's metadata came from, which decides how it is turned into audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -119,7 +126,11 @@ impl Sources {
         })
     }
 
-    pub(crate) async fn resolve(&self, query: &Query) -> Result<Resolved, SourceError> {
+    pub(crate) async fn resolve(
+        &self,
+        query: &Query,
+        starts: Starts,
+    ) -> Result<Resolved, SourceError> {
         match query {
             Query::YouTube(url) => self.ytdlp.resolve(url.as_str()).await,
             Query::Spotify(link) => self.spotify.resolve(link).await,
@@ -130,7 +141,10 @@ impl Sources {
             }),
             Query::Search(terms) => Ok(Resolved {
                 collection: None,
-                tracks: self.ytdlp.search(terms, 1).await?,
+                tracks: match starts {
+                    Starts::Now => vec![self.search_playable(terms).await?],
+                    Starts::Later => self.ytdlp.search(terms, 1).await?,
+                },
                 limited: false,
             }),
         }
@@ -200,10 +214,28 @@ impl Sources {
             return Ok(stream);
         }
         let stream = self.ytdlp.stream(url).await?;
+        self.remember_stream(url, &stream, now, duration_secs);
+        Ok(stream)
+    }
+
+    // why: lets the track start from the cache instead of running yt-dlp a second time
+    async fn search_playable(&self, terms: &str) -> Result<TrackMeta, SourceError> {
+        let now = unix_now();
+        let (track, stream) = self.ytdlp.search_playable(terms).await?;
+        self.remember_stream(&track.url, &stream, now, track.duration_secs);
+        Ok(track)
+    }
+
+    fn remember_stream(
+        &self,
+        url: &str,
+        stream: &StreamInfo,
+        now: u64,
+        duration_secs: Option<NonZeroU32>,
+    ) {
         if stream.reusable_for(now, duration_secs) {
             lock(&self.streams).insert(url.into(), stream.clone());
         }
-        Ok(stream)
     }
 
     async fn youtube_match(&self, track: &TrackMeta) -> Result<Box<str>, SourceError> {
@@ -258,7 +290,10 @@ mod tests {
         let sources = Sources::new(&config).unwrap();
 
         let tracks = sources
-            .resolve(&Query::parse("rick astley never gonna give you up").unwrap())
+            .resolve(
+                &Query::parse("rick astley never gonna give you up").unwrap(),
+                Starts::Now,
+            )
             .await
             .unwrap()
             .tracks;
@@ -283,10 +318,18 @@ mod tests {
         .unwrap();
         let sources = Sources::new(&config).unwrap();
         let album = Query::parse("https://open.spotify.com/album/6DEjYFkNZh67HP7R9PSZvv").unwrap();
-        assert_eq!(sources.resolve(&album).await.unwrap().tracks.len(), 15);
+        assert_eq!(
+            sources
+                .resolve(&album, Starts::Later)
+                .await
+                .unwrap()
+                .tracks
+                .len(),
+            15
+        );
 
         let track = Query::parse("spotify:track:4PTG3Z6ehGkBFwjybzWkR8").unwrap();
-        let tracks = sources.resolve(&track).await.unwrap().tracks;
+        let tracks = sources.resolve(&track, Starts::Later).await.unwrap().tracks;
         assert_eq!(&*tracks[0].title, "Rick Astley - Never Gonna Give You Up");
         let input = sources.open(&tracks[0]).await.unwrap().input;
         let input = input
@@ -305,7 +348,7 @@ mod tests {
                 .unwrap();
         let sources = Sources::new(&config).unwrap();
         let radio = Query::parse("https://lyd.nrk.no/icecast/mp3/high/s0w7hwn47m/p1").unwrap();
-        let tracks = sources.resolve(&radio).await.unwrap().tracks;
+        let tracks = sources.resolve(&radio, Starts::Later).await.unwrap().tracks;
         assert!(tracks[0].title.starts_with("NRK P1"), "{}", tracks[0].title);
         let opened = sources.open(&tracks[0]).await.unwrap();
         let input = opened
@@ -336,7 +379,12 @@ mod tests {
                 .unwrap();
         let sources = Sources::new(&config).unwrap();
         let radio = Query::parse("https://streamz.anytek.co.uk/proxy/skyradioja/stream").unwrap();
-        let track = sources.resolve(&radio).await.unwrap().tracks.remove(0);
+        let track = sources
+            .resolve(&radio, Starts::Later)
+            .await
+            .unwrap()
+            .tracks
+            .remove(0);
         let input = sources
             .open(&track)
             .await
@@ -366,7 +414,11 @@ mod tests {
             Config::from_lookup(|key| (key == "DISCORD_TOKEN").then(|| "unused".to_owned()))
                 .unwrap();
         let sources = Sources::new(&config).unwrap();
-        let resolve = async |url: &str| sources.resolve(&Query::parse(url).unwrap()).await;
+        let resolve = async |url: &str| {
+            sources
+                .resolve(&Query::parse(url).unwrap(), Starts::Later)
+                .await
+        };
 
         for url in ["https://example.com/", "https://radio.plaza.one/opus"] {
             assert!(
@@ -396,7 +448,10 @@ mod tests {
         .unwrap();
         let sources = Sources::new(&config).unwrap();
         let track = sources
-            .resolve(&Query::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap())
+            .resolve(
+                &Query::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap(),
+                Starts::Later,
+            )
             .await
             .unwrap()
             .tracks

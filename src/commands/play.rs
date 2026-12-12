@@ -4,7 +4,7 @@ use super::{Command, CommandCtx, view, voice};
 use crate::{
     error::BotError,
     player::QueuePos,
-    sources::{Query, SourceError},
+    sources::{Query, SourceError, Starts},
     ui::{self, Reply},
 };
 
@@ -33,7 +33,11 @@ impl Command for Play {
         }
 
         let query = Query::parse(&self.query)?;
-        let resolving = ctx.app.sources.resolve(&query);
+        let starts = match &player {
+            Some(player) if !player.is_idle() => Starts::Later,
+            _ => Starts::Now,
+        };
+        let resolving = ctx.app.sources.resolve(&query, starts);
         let batch = match player {
             Some(_) => resolving.await?,
             None => {
